@@ -27,7 +27,7 @@ pstack skills use Cursor names. In Antigravity, read this file once per session 
 | `readonly: false` | `TypeName: "self"` or the named agent. |
 | `environment: "cloud"` | `Workspace: "share"` or `Workspace: "branch"` (local worktree/clone isolation). |
 | `environment: "local"` | `Workspace: "inherit"` (or omit). |
-| `cloud_base_branch: <b>` | Instruct each worker at the top of `Prompt` to fetch and branch off `<b>` (`git fetch origin <b> && git switch -c <unique-worker-branch> FETCH_HEAD`) instead of checking out `<b>` directly, so remote-only pushed branches resolve and parallel `Workspace: "share"` worktrees never collide on the same branch. |
+| `cloud_base_branch: <b>` | Instruct each worker at the top of `Prompt` to fetch without updating shared remote-tracking refs and branch off `FETCH_HEAD` (`git fetch --refmap= origin <b> && git switch -c <unique-worker-branch> FETCH_HEAD`) instead of checking out `<b>` directly, so remote-only pushed branches resolve and parallel `Workspace: "share"` worktrees never collide on `refs/remotes/origin/<b>` locks or the same branch. |
 | `run_in_background: true` | Omit (`invoke_subagent` runs in the background by default and notifies on completion). |
 | `resume` | Call `send_message` with the existing subagent's `conversationId`. |
 | `file_attachments` | Include the absolute file paths in `Prompt`. |
@@ -41,7 +41,7 @@ pstack skills use Cursor names. In Antigravity, read this file once per session 
 | Cursor | Antigravity (`invoke_subagent` `Model`) |
 | --- | --- |
 | `claude-<family>-<version>-<effort>[-fast]` (e.g., `claude-opus-5-5-xhigh-fast`, `claude-fable-5-2-high`) | `inherit` (omit `Model`; use `"pro"` only if the user configured `pro` in `pstack-models.md`). |
-| `grok-*`, `gpt-*`, `gemini-*` | `inherit` (omit `Model`). For multi-runner review panels (`interrogate`, `arena` runners) where all runners share the parent model family under `invoke_subagent`, diversify by assigning each runner a distinct lens or focus angle. |
+| `grok-*`, `gpt-*`, `gemini-*` | `inherit` (omit `Model`). For multi-runner review panels (`interrogate`), diversify by assigning each runner a distinct lens or focus angle; for `arena`, keep the exact same prompt across all Phase B candidates (preserving `arena` Phase A's contract) and note the single-family limitation in the synthesis report. |
 | `arena` Phase C cross-judge | **Skip the cross-judge and state that Phase C skipped the judge** in the synthesis report (matching `arena`'s rule when no distinct vendor is available). |
 | `auto`, `inherit-parent` | `inherit` (omit `Model`). |
 | `swarm workers` | `inherit` by default (`flash` only when configured in `pstack-models.md` for mechanical edits; never downgrade verification or review roles). |
@@ -53,9 +53,9 @@ When running `setup-pstack` in Antigravity:
 
 - **Detect**: Available model tiers for `invoke_subagent` are `inherit`, `pro`, `flash`, and `flash_lite` (plus the `inherit-parent` and `auto` aliases, which map to `inherit`).
 - **Defaults**: Map all upstream defaults (`claude-opus-5-5-xhigh-fast`, `claude-opus-5-5-high-fast`, `claude-fable-5-2-high`, `gemini-4-neon-xhigh`) to `inherit` (or `pro` for code/judgment roles when opting into `large` step-up).
-- **Budget & effort**: Antigravity uses tier names rather than `-xhigh`/`-high`/`-medium`/`-low` suffixes. Map:
+- **Budget & effort**: Antigravity uses tier names rather than `-xhigh`/`-high`/`-medium`/`-low` suffixes. In Antigravity, **`medium`** (`inherit` for all roles) matches the skill defaults (tell the user this instead of `large`). Map:
   - `large`: `pro` for code/judgment roles (`feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb`, `judgment and prose`); `inherit` for panel roles and `swarm workers`.
-  - `medium`: `inherit` for all roles.
+  - `medium`: `inherit` for all roles (matches the Antigravity skill defaults).
   - `small`: `flash` for `swarm workers` mechanical edits only; keep `inherit` for code, judgment, verification, and review roles (in `poteto-mode`, verification runs at `inherit` even when `swarm workers` is `flash`, unless the user explicitly asks to downgrade verification).
 - **Write**: Write `~/.gemini/config/rules/pstack-models.md` with YAML frontmatter `trigger: always_on` (replacing Cursor's `alwaysApply: true`), preserving the `# defaults: 3`, `# budget`, and per-role lines.
 

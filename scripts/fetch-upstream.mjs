@@ -9,16 +9,33 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PIN_PATH = join(ROOT, "upstream.json");
 const UPSTREAM_DIR = join(ROOT, "upstream");
 
-const { repository, commit } = JSON.parse(readFileSync(PIN_PATH, "utf8"));
-if (!repository || !commit) {
-  throw new Error(`Invalid upstream.json: expected repository and commit in ${PIN_PATH}`);
-}
-
 const runGit = (args) => execFileSync("git", args, { stdio: "inherit" });
+const readGit = (args) => execFileSync("git", args, { stdio: "pipe", encoding: "utf8" }).trim();
 
-if (!existsSync(join(UPSTREAM_DIR, ".git"))) {
-  runGit(["clone", "--depth", "1", repository, UPSTREAM_DIR]);
+try {
+  const { repository, commit } = JSON.parse(readFileSync(PIN_PATH, "utf8"));
+  if (!repository || !commit) {
+    throw new Error(`Invalid upstream.json: expected repository and commit in ${PIN_PATH}`);
+  }
+
+  if (!existsSync(join(UPSTREAM_DIR, ".git"))) {
+    runGit(["clone", "--depth", "1", repository, UPSTREAM_DIR]);
+  } else {
+    const status = readGit(["-C", UPSTREAM_DIR, "status", "--porcelain"]);
+    if (status) {
+      throw new Error(`upstream/ has uncommitted changes; clean or stash them before fetching:\n${status}`);
+    }
+  }
+
+  const isShallow = readGit(["-C", UPSTREAM_DIR, "rev-parse", "--is-shallow-repository"]) === "true";
+  const fetchArgs = ["-C", UPSTREAM_DIR, "fetch"];
+  if (isShallow) fetchArgs.push("--depth", "1");
+  fetchArgs.push("origin", commit);
+
+  runGit(fetchArgs);
+  runGit(["-C", UPSTREAM_DIR, "checkout", "--detach", commit]);
+  console.log(`Checked out ${repository} at ${commit} -> upstream/`);
+} catch (err) {
+  console.error(`Error: ${err.message}`);
+  process.exit(1);
 }
-runGit(["-C", UPSTREAM_DIR, "fetch", "--depth", "1", "origin", commit]);
-runGit(["-C", UPSTREAM_DIR, "checkout", "--detach", commit]);
-console.log(`Checked out ${repository} at ${commit} -> upstream/`);

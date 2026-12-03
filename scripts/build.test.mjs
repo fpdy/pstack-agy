@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import test from "node:test";
@@ -210,16 +210,35 @@ test("assertSafeOutDir and parseArgs reject dangerous or malformed arguments", (
   assert.throws(() => assertSafeOutDir(join(UPSTREAM, "skills"), UPSTREAM), /inside src directory/);
   assert.throws(() => assertSafeOutDir(join(ROOT, "scripts"), UPSTREAM), /protected repo dir/);
   assert.throws(() => assertSafeOutDir(join(ROOT, "adapter"), UPSTREAM), /protected repo dir/);
+  assert.throws(() => assertSafeOutDir(join(ROOT, "DESIGN.md"), UPSTREAM), /existing non-directory/);
 
-  const nonPluginDir = mkdtempSync(join(tmpdir(), "pstack-nonplugin-"));
+  const scratch = mkdtempSync(join(tmpdir(), "pstack-out-guard-"));
   try {
+    const existingFile = join(scratch, "file.txt");
+    writeFileSync(existingFile, "important\n");
+    assert.throws(() => assertSafeOutDir(existingFile, UPSTREAM), /existing non-directory/);
+
+    const nonPluginDir = join(scratch, "non-plugin");
+    mkdirSync(nonPluginDir);
     writeFileSync(join(nonPluginDir, "keep.txt"), "important\n");
-    assert.throws(() => assertSafeOutDir(nonPluginDir, UPSTREAM), /without plugin\.json/);
+    assert.throws(() => assertSafeOutDir(nonPluginDir, UPSTREAM), /without pstack plugin\.json/);
+
+    const otherPluginDir = join(scratch, "other-plugin");
+    mkdirSync(otherPluginDir);
+    writeFileSync(join(otherPluginDir, "plugin.json"), JSON.stringify({ name: "other-plugin" }));
+    assert.throws(() => assertSafeOutDir(otherPluginDir, UPSTREAM), /without pstack plugin\.json/);
+
+    const linkToScripts = join(scratch, "scripts-link");
+    symlinkSync(join(ROOT, "scripts"), linkToScripts);
+    assert.throws(() => assertSafeOutDir(linkToScripts, UPSTREAM), /protected repo dir/);
   } finally {
-    rmSync(nonPluginDir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
 
   assert.doesNotThrow(() => assertSafeOutDir(DIST, UPSTREAM));
+  assert.equal(statSync(DIST).mode & 0o777, 0o755);
   assert.throws(() => parseArgs(["--src"]), /--src requires a directory argument/);
+  assert.throws(() => parseArgs(["--src", "--check"]), /--src requires a directory argument/);
   assert.throws(() => parseArgs(["--out"]), /--out requires a directory argument/);
+  assert.throws(() => parseArgs(["--out", "--check"]), /--out requires a directory argument/);
 });

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,7 +15,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, posix, relative, resolve as resolvePath, sep } from "node:path";
+import { basename, dirname, join, posix, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -106,9 +107,9 @@ const TERMS = [
   { key: "~/.cursor/plugins/", re: /\.cursor\/plugins|\.cursor-plugin/ },
   { key: ".cursor/rules/", re: /\.cursor\/rules|always-applied rule/ },
   { key: "agent-transcripts", re: /agent-transcripts|\.cursor\/projects/ },
-  { key: "`/loop`", re: /`\/loop`/ },
+  { key: "`/loop`", re: /`\/loop\b|(?<![A-Za-z0-9_/-])\/loop(?=$|[\s.,;:!?`])/ },
   { key: "`create-skill`", re: /\bcreate-skill\b/ },
-  { key: "`Plan Mode`", re: /\b(?:Plan Mode|Custom Modes?)\b/ },
+  { key: "`Plan Mode`", re: /\b(?:plan mode|custom modes?)\b/i },
   { key: "`Project worker`", re: /\bProject workers?\b/ },
   { key: "Cursor-only features", re: /Bugbot|Cursor [Aa]utomation|cursor\.(sh|com)\/automations|[Cc]loud [Aa]gent|built-in PR tool/ },
 ];
@@ -122,10 +123,14 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--src") {
-      if (i + 1 >= argv.length) throw new Error("--src requires a directory argument");
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("-")) {
+        throw new Error("--src requires a directory argument");
+      }
       src = resolvePath(argv[++i]);
     } else if (arg === "--out") {
-      if (i + 1 >= argv.length) throw new Error("--out requires a directory argument");
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("-")) {
+        throw new Error("--out requires a directory argument");
+      }
       out = resolvePath(argv[++i]);
     } else if (arg === "--check") {
       check = true;
@@ -138,11 +143,22 @@ function parseArgs(argv) {
   return { src, out, check, requireAgy };
 }
 
+function resolveRealPath(targetPath) {
+  const abs = resolvePath(targetPath);
+  try {
+    return realpathSync(abs);
+  } catch {
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    return join(resolveRealPath(parent), basename(abs));
+  }
+}
+
 function assertSafeOutDir(outDir, srcDir) {
-  const resolvedOut = resolvePath(outDir);
-  const resolvedRoot = resolvePath(ROOT);
-  const resolvedSrc = resolvePath(srcDir);
-  const home = process.env.HOME ? resolvePath(process.env.HOME) : null;
+  const resolvedOut = resolveRealPath(outDir);
+  const resolvedRoot = resolveRealPath(ROOT);
+  const resolvedSrc = resolveRealPath(srcDir);
+  const home = process.env.HOME ? resolveRealPath(process.env.HOME) : null;
 
   if (dirname(resolvedOut) === resolvedOut) {
     throw new Error(`Refusing unsafe --out path (filesystem root): ${resolvedOut}`);
@@ -161,15 +177,36 @@ function assertSafeOutDir(outDir, srcDir) {
     throw new Error(`Refusing unsafe --out path (inside src directory): ${resolvedOut}`);
   }
   for (const protectedDir of ["scripts", "adapter", ".git", "upstream"]) {
-    const protectedPath = join(resolvedRoot, protectedDir);
+    const protectedPath = resolveRealPath(join(resolvedRoot, protectedDir));
     if (isAncestor(protectedPath, resolvedOut)) {
       throw new Error(`Refusing unsafe --out path (inside protected repo dir ${protectedDir}): ${resolvedOut}`);
     }
   }
-  if (existsSync(resolvedOut) && statSync(resolvedOut).isDirectory()) {
+
+  let lstat = null;
+  try {
+    lstat = lstatSync(resolvePath(outDir));
+  } catch {
+    lstat = null;
+  }
+  if (lstat) {
+    if (!lstat.isDirectory()) {
+      throw new Error(`Refusing unsafe --out path (existing non-directory): ${outDir}`);
+    }
     const entries = readdirSync(resolvedOut);
-    if (entries.length > 0 && !existsSync(join(resolvedOut, "plugin.json"))) {
-      throw new Error(`Refusing unsafe --out path (non-empty directory without plugin.json): ${resolvedOut}`);
+    if (entries.length > 0) {
+      const manifestPath = join(resolvedOut, "plugin.json");
+      let manifestName = null;
+      if (existsSync(manifestPath)) {
+        try {
+          manifestName = JSON.parse(readFileSync(manifestPath, "utf8")).name;
+        } catch {
+          manifestName = null;
+        }
+      }
+      if (manifestName !== "pstack") {
+        throw new Error(`Refusing unsafe --out path (non-empty directory without pstack plugin.json): ${outDir}`);
+      }
     }
   }
 }
@@ -550,6 +587,10 @@ function render(srcDir) {
     const name = relative(join(srcDir, "agents"), absPath).split("\\").join("/");
     const outRel = `agents/${name}`;
     const entry = readEntry(absPath);
+    if (!outRel.endsWith(".md")) {
+      files.set(outRel, entry);
+      continue;
+    }
     const rawText = entry.bytes.toString("utf8");
     const transformed =
       name === "poteto-agent.md"
@@ -756,17 +797,28 @@ function validate(files, outSkillNames, classes, srcDir = null) {
 
 function checkUpstreamPin(srcDir, { strict = false } = {}) {
   if (!existsSync(UPSTREAM_PIN)) return;
-  const gitDir = join(srcDir, "..", ".git");
-  if (!existsSync(gitDir)) return;
+  const repoDir = join(srcDir, "..");
+  if (!existsSync(join(repoDir, ".git"))) return;
   let pinned;
   let actual;
+  let dirty;
   try {
     pinned = JSON.parse(readFileSync(UPSTREAM_PIN, "utf8")).commit;
-    actual = execFileSync("git", ["-C", join(srcDir, ".."), "rev-parse", "HEAD"], { stdio: "pipe" })
+    actual = execFileSync("git", ["-C", repoDir, "rev-parse", "HEAD"], { stdio: "pipe" })
+      .toString("utf8")
+      .trim();
+    dirty = execFileSync("git", ["-C", repoDir, "status", "--porcelain"], { stdio: "pipe" })
       .toString("utf8")
       .trim();
   } catch {
     return;
+  }
+  if (dirty) {
+    const msg = `upstream working tree has uncommitted changes`;
+    if (strict) {
+      throw new Error(`${msg}. Clean upstream/ or run 'node scripts/fetch-upstream.mjs'.`);
+    }
+    console.warn(`WARN ${msg}`);
   }
   if (pinned && actual && pinned !== actual) {
     const msg = `upstream HEAD (${actual.slice(0, 7)}) differs from upstream.json (${pinned.slice(0, 7)})`;
@@ -835,6 +887,7 @@ function main() {
         chmodSync(dest, executable ? 0o755 : 0o644);
       }
       runAgyValidate(stagingDir, { requireAgy, displayDir: out });
+      chmodSync(stagingDir, 0o755);
       rmSync(out, { recursive: true, force: true });
       renameSync(stagingDir, out);
     } catch (err) {
@@ -847,5 +900,10 @@ function main() {
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolvePath(process.argv[1]))) {
-  main();
+  try {
+    main();
+  } catch (err) {
+    console.error(`FAIL ${err.message}`);
+    process.exit(1);
+  }
 }
