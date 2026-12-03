@@ -21,6 +21,10 @@ try {
   if (!existsSync(join(UPSTREAM_DIR, ".git"))) {
     runGit(["clone", "--depth", "1", repository, UPSTREAM_DIR]);
   } else {
+    const originUrl = readGit(["-C", UPSTREAM_DIR, "remote", "get-url", "origin"]);
+    if (originUrl && originUrl !== repository) {
+      console.warn(`WARN upstream/ origin (${originUrl}) differs from upstream.json (${repository})`);
+    }
     const status = readGit(["-C", UPSTREAM_DIR, "status", "--porcelain"]);
     if (status) {
       throw new Error(`upstream/ has uncommitted changes; clean or stash them before fetching:\n${status}`);

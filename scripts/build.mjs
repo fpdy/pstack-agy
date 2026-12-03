@@ -190,22 +190,28 @@ function assertSafeOutDir(outDir, srcDir) {
     lstat = null;
   }
   if (lstat) {
+    if (lstat.isSymbolicLink()) {
+      throw new Error(`Refusing unsafe --out path (existing symlink): ${outDir}`);
+    }
     if (!lstat.isDirectory()) {
       throw new Error(`Refusing unsafe --out path (existing non-directory): ${outDir}`);
     }
     const entries = readdirSync(resolvedOut);
     if (entries.length > 0) {
       const manifestPath = join(resolvedOut, "plugin.json");
-      let manifestName = null;
+      let manifest = null;
       if (existsSync(manifestPath)) {
         try {
-          manifestName = JSON.parse(readFileSync(manifestPath, "utf8")).name;
+          manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
         } catch {
-          manifestName = null;
+          manifest = null;
         }
       }
-      if (manifestName !== "pstack") {
-        throw new Error(`Refusing unsafe --out path (non-empty directory without pstack plugin.json): ${outDir}`);
+      if (
+        manifest?.name !== "pstack" ||
+        manifest?.$schema !== "https://antigravity.google/schemas/v1/plugin.json"
+      ) {
+        throw new Error(`Refusing unsafe --out path (non-empty directory without Antigravity pstack plugin.json): ${outDir}`);
       }
     }
   }
@@ -429,8 +435,10 @@ transcripts="$HOME/.cursor/projects/$slug/agent-transcripts"`;
   const newBlock = `# Transcript dirs: Antigravity App/CLI brain logs, with Cursor transcripts as fallback.
 slug=$(printf '%s' "$main_wt" | sed 's#^/##; s#/#-#g')
 transcript_dirs=()
-for agy_root in "\${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-cli"; do
-\t[ -d "$agy_root/brain" ] && transcript_dirs+=("$agy_root/brain")
+for agy_root in "\${ANTIGRAVITY_APP_DATA_DIR:-}" "$HOME/.gemini/antigravity" "$HOME/.gemini/antigravity-cli"; do
+\t[ -n "$agy_root" ] && [ -d "$agy_root/brain" ] || continue
+\tcase " \${transcript_dirs[*]:-} " in *" $agy_root/brain "*) continue ;; esac
+\ttranscript_dirs+=("$agy_root/brain")
 done
 [ -d "$HOME/.cursor/projects/$slug/agent-transcripts" ] && transcript_dirs+=("$HOME/.cursor/projects/$slug/agent-transcripts")`;
 
@@ -798,7 +806,10 @@ function validate(files, outSkillNames, classes, srcDir = null) {
 function checkUpstreamPin(srcDir, { strict = false } = {}) {
   if (!existsSync(UPSTREAM_PIN)) return;
   const repoDir = join(srcDir, "..");
-  if (!existsSync(join(repoDir, ".git"))) return;
+  if (!existsSync(join(repoDir, ".git"))) {
+    console.warn(`WARN upstream pin check skipped (${srcDir} is not inside a git repo)`);
+    return;
+  }
   let pinned;
   let actual;
   let dirty;
@@ -807,7 +818,11 @@ function checkUpstreamPin(srcDir, { strict = false } = {}) {
     actual = execFileSync("git", ["-C", repoDir, "rev-parse", "HEAD"], { stdio: "pipe" })
       .toString("utf8")
       .trim();
-    dirty = execFileSync("git", ["-C", repoDir, "status", "--porcelain"], { stdio: "pipe" })
+    dirty = execFileSync(
+      "git",
+      ["-C", repoDir, "status", "--porcelain", "--", "pstack", "scripts/generate-pstack-harness-trees.mjs"],
+      { stdio: "pipe" }
+    )
       .toString("utf8")
       .trim();
   } catch {
@@ -869,7 +884,7 @@ function main() {
     });
     for (const p of drifted.slice(0, 20)) console.error(`DRIFT ${p}`);
     if (drifted.length > 0) {
-      console.error("dist/pstack is out of date. Run `node scripts/build.mjs`.");
+      console.error(`${relative(ROOT, out) || out} is out of date. Run \`node scripts/build.mjs\`.`);
       process.exit(1);
     }
     const { skipped } = runAgyValidate(out, { requireAgy, displayDir: out });

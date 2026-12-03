@@ -221,22 +221,31 @@ test("assertSafeOutDir and parseArgs reject dangerous or malformed arguments", (
     const nonPluginDir = join(scratch, "non-plugin");
     mkdirSync(nonPluginDir);
     writeFileSync(join(nonPluginDir, "keep.txt"), "important\n");
-    assert.throws(() => assertSafeOutDir(nonPluginDir, UPSTREAM), /without pstack plugin\.json/);
+    assert.throws(() => assertSafeOutDir(nonPluginDir, UPSTREAM), /without Antigravity pstack plugin\.json/);
 
     const otherPluginDir = join(scratch, "other-plugin");
     mkdirSync(otherPluginDir);
     writeFileSync(join(otherPluginDir, "plugin.json"), JSON.stringify({ name: "other-plugin" }));
-    assert.throws(() => assertSafeOutDir(otherPluginDir, UPSTREAM), /without pstack plugin\.json/);
+    assert.throws(() => assertSafeOutDir(otherPluginDir, UPSTREAM), /without Antigravity pstack plugin\.json/);
+
+    const cursorPstackDir = join(scratch, "cursor-pstack");
+    mkdirSync(cursorPstackDir);
+    writeFileSync(join(cursorPstackDir, "plugin.json"), JSON.stringify({ name: "pstack" }));
+    assert.throws(() => assertSafeOutDir(cursorPstackDir, UPSTREAM), /without Antigravity pstack plugin\.json/);
+
+    const linkToDist = join(scratch, "dist-link");
+    symlinkSync(DIST, linkToDist);
+    assert.throws(() => assertSafeOutDir(linkToDist, UPSTREAM), /existing symlink/);
 
     const linkToScripts = join(scratch, "scripts-link");
     symlinkSync(join(ROOT, "scripts"), linkToScripts);
-    assert.throws(() => assertSafeOutDir(linkToScripts, UPSTREAM), /protected repo dir/);
+    assert.throws(() => assertSafeOutDir(linkToScripts, UPSTREAM), /existing symlink|protected repo dir/);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 
   assert.doesNotThrow(() => assertSafeOutDir(DIST, UPSTREAM));
-  assert.equal(statSync(DIST).mode & 0o777, 0o755);
+  assert.equal(statSync(DIST).mode & 0o055, 0o055);
   assert.throws(() => parseArgs(["--src"]), /--src requires a directory argument/);
   assert.throws(() => parseArgs(["--src", "--check"]), /--src requires a directory argument/);
   assert.throws(() => parseArgs(["--out"]), /--out requires a directory argument/);

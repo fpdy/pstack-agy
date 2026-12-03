@@ -72,8 +72,10 @@ fi
 # Transcript dirs: Antigravity App/CLI brain logs, with Cursor transcripts as fallback.
 slug=$(printf '%s' "$main_wt" | sed 's#^/##; s#/#-#g')
 transcript_dirs=()
-for agy_root in "${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-cli"; do
-	[ -d "$agy_root/brain" ] && transcript_dirs+=("$agy_root/brain")
+for agy_root in "${ANTIGRAVITY_APP_DATA_DIR:-}" "$HOME/.gemini/antigravity" "$HOME/.gemini/antigravity-cli"; do
+	[ -n "$agy_root" ] && [ -d "$agy_root/brain" ] || continue
+	case " ${transcript_dirs[*]:-} " in *" $agy_root/brain "*) continue ;; esac
+	transcript_dirs+=("$agy_root/brain")
 done
 [ -d "$HOME/.cursor/projects/$slug/agent-transcripts" ] && transcript_dirs+=("$HOME/.cursor/projects/$slug/agent-transcripts")
 now=$(date +%s)
