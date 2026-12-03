@@ -24,6 +24,8 @@ const DEFAULT_OUT = join(ROOT, "dist", "pstack");
 const ADAPTER_SRC = join(ROOT, "adapter", "antigravity.md");
 const ADAPTER_DEST = "docs/harness/antigravity.md";
 const UPSTREAM_PIN = join(ROOT, "upstream.json");
+// Upstream paths this repo tracks: the plugin source and the script build.mjs is adapted from.
+const UPSTREAM_PATHS = ["pstack", "scripts/generate-pstack-harness-trees.mjs"];
 const GUIDE = "docs/guide";
 const GITHUB = "https://github.com/cursor/plugins";
 const LINK_RE = /\]\(([^)\s]+)(\s+(?:"[^"]*"|'[^']*'))?\)/g;
@@ -820,7 +822,7 @@ function checkUpstreamPin(srcDir, { strict = false } = {}) {
       .trim();
     dirty = execFileSync(
       "git",
-      ["-C", repoDir, "status", "--porcelain", "--", "pstack", "scripts/generate-pstack-harness-trees.mjs"],
+      ["-C", repoDir, "status", "--porcelain", "--", ...UPSTREAM_PATHS],
       { stdio: "pipe" }
     )
       .toString("utf8")
@@ -861,7 +863,7 @@ function runAgyValidate(outDir, { requireAgy = false, displayDir = outDir } = {}
   }
 }
 
-export { assertSafeOutDir, parseAgentTools, parseArgs, render, rewriteSwarmReferences, validate };
+export { UPSTREAM_PATHS, assertSafeOutDir, parseAgentTools, parseArgs, render, rewriteSwarmReferences, validate };
 
 function main() {
   const { src, out, check, requireAgy } = parseArgs(process.argv.slice(2));

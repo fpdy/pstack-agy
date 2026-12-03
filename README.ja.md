@@ -2,7 +2,7 @@
 
 # pstack-agy
 
-`pstack-agy` は、[`cursor/plugins` の `pstack`](https://github.com/cursor/plugins/tree/main/pstack)（現在 `v0.15.50`、[`upstream.json`](./upstream.json) にてコミット [`ee0b0d8`](https://github.com/cursor/plugins/commit/ee0b0d82edfc0b352f78943a4703b7866d0f98e6) に固定）を Google Antigravity 向けネイティブプラグインとしてパッケージ化・変換するリポジトリです。
+`pstack-agy` は、[`cursor/plugins` の `pstack`](https://github.com/cursor/plugins/tree/main/pstack) を Google Antigravity 向けネイティブプラグインとしてパッケージ化・変換するリポジトリです。固定している upstream のコミットは [`upstream.json`](./upstream.json) に記録しています。
 
 [`dist/pstack/`](./dist/pstack/) に生成されるプラグインには、**59 個のスキル**、**2 個のサブエージェント**（`poteto-agent`、`comment-sicko`）、およびオンデマンド参照用のハーネスアダプタ（[`dist/pstack/docs/harness/antigravity.md`](./dist/pstack/docs/harness/antigravity.md)）が含まれます。
 
@@ -45,6 +45,9 @@ ln -s "$(pwd)/dist/pstack" ~/.gemini/config/plugins/pstack
 
 ```text
 pstack-agy/
+├── .github/workflows/
+│   ├── ci.yml                 # PR と main でビルド確認・テストを実行
+│   └── upstream-sync.yml      # 毎日 upstream のドリフトを確認し Draft PR を作成
 ├── README.md                  # 英語版 README
 ├── README.ja.md               # 日本語版 README（本ファイル）
 ├── LICENSE                    # 本リポジトリの MIT ライセンス
@@ -54,8 +57,10 @@ pstack-agy/
 │   └── antigravity.md         # ハーネスアダプタ原本（dist/pstack/docs/harness/antigravity.md へ配置）
 ├── scripts/
 │   ├── fetch-upstream.mjs     # upstream.json の固定コミットを upstream/ へ取得
+│   ├── sync-upstream.mjs      # pstack/ に変更があれば固定コミットを upstream HEAD へ更新
 │   ├── build.mjs              # upstream/pstack -> dist/pstack 変換と静的検証
-│   └── build.test.mjs         # ユニット・回帰テスト（node:test）
+│   ├── build.test.mjs         # ユニット・回帰テスト（node:test）
+│   └── sync-upstream.test.mjs # sync-upstream.mjs のテスト（node:test）
 └── dist/
     └── pstack/                # 生成された Antigravity ネイティブプラグイン
 ```
@@ -82,7 +87,7 @@ node scripts/build.mjs
 node scripts/build.mjs --check
 
 # 4. ユニット・回帰テストを実行
-node --test scripts/build.test.mjs
+node --test scripts/build.test.mjs scripts/sync-upstream.test.mjs
 
 # 5. Antigravity 公式バリデータを直接実行
 agy plugin validate --strict ./dist/pstack
@@ -90,10 +95,23 @@ agy plugin validate --strict ./dist/pstack
 
 ### Upstream 更新への追従手順
 
-1. `./upstream/` を `cursor/plugins` の対象コミットへ更新します。
-2. [`upstream.json`](./upstream.json) の `commit` と `committedAt` を更新します。
-3. `node scripts/build.mjs` と `node --test scripts/build.test.mjs` を実行します（新しい Cursor 用語・スキル・エージェントが追加された場合は [`adapter/antigravity.md`](./adapter/antigravity.md) や [`scripts/build.mjs`](./scripts/build.mjs) を更新してください）。
-4. `git diff dist/pstack` で差分を確認し、コミットします。
+[`.github/workflows/upstream-sync.yml`](./.github/workflows/upstream-sync.yml) が毎日 06:17（JST）と手動実行時に動きます。`cursor/plugins` の `pstack/` または `scripts/generate-pstack-harness-trees.mjs` に変更があると、`upstream-sync` ブランチから **Draft** PR を作成または更新します。PR には新しい固定コミット、再ビルドした `dist/pstack`、upstream のコミット一覧、チェック結果が含まれます。`cursor/plugins` のそれ以外のコミットでは PR は作られません。ビルドやテストが失敗した場合も、`needs-adapter` ラベルと失敗時の出力を付けて PR を作成します。
+
+Ready for review への変更とマージは手動で行います。
+
+1. PR 本文と `dist/pstack` の差分を確認します。チェックが失敗している場合は、`upstream-sync` ブランチ上で [`adapter/antigravity.md`](./adapter/antigravity.md) や [`scripts/build.mjs`](./scripts/build.mjs) を更新して再ビルドします。
+2. ローカルで `agy plugin validate --strict ./dist/pstack` を実行します。PR 本文でスキル数・サブエージェント数の変化が示されている場合は、両方の README の数を更新します。
+3. PR を Ready for review にし、`ci` が通ったらマージします。
+
+PR が Ready for review になったり、人のコミットが追加されたりした後は、定期実行はその PR を更新しません。手動で追従する場合は、そのブランチ上（または任意のブランチ上）で次を実行します。
+
+```bash
+node scripts/sync-upstream.mjs   # pstack/ に変更があれば upstream.json の固定コミットを upstream HEAD へ更新
+node scripts/build.mjs
+node --test scripts/build.test.mjs scripts/sync-upstream.test.mjs
+```
+
+このワークフローには **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** の有効化が必要です。public リポジトリでは、60 日間リポジトリにアクティビティがないと定期実行が自動で無効化されます。その場合は Actions タブから `upstream-sync` を再度有効にしてください。
 
 ## ライセンス・帰属表示
 

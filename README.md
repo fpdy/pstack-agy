@@ -2,7 +2,7 @@ English | [日本語](./README.ja.md)
 
 # pstack-agy
 
-`pstack-agy` packages and adapts [`cursor/plugins`'s `pstack`](https://github.com/cursor/plugins/tree/main/pstack) (currently `v0.15.50`, pinned at commit [`ee0b0d8`](https://github.com/cursor/plugins/commit/ee0b0d82edfc0b352f78943a4703b7866d0f98e6) in [`upstream.json`](./upstream.json)) as a native Google Antigravity plugin.
+`pstack-agy` packages and adapts [`cursor/plugins`'s `pstack`](https://github.com/cursor/plugins/tree/main/pstack) as a native Google Antigravity plugin. The pinned upstream commit is recorded in [`upstream.json`](./upstream.json).
 
 The generated plugin in [`dist/pstack/`](./dist/pstack/) includes **59 skills**, **2 subagents** (`poteto-agent`, `comment-sicko`), and an on-demand harness adapter ([`dist/pstack/docs/harness/antigravity.md`](./dist/pstack/docs/harness/antigravity.md)).
 
@@ -45,6 +45,9 @@ See the bundled [pstack guide](./dist/pstack/docs/guide/README.md) for a walkthr
 
 ```text
 pstack-agy/
+├── .github/workflows/
+│   ├── ci.yml                 # Build check and tests on pull requests and main
+│   └── upstream-sync.yml      # Daily upstream drift check that opens a draft PR
 ├── README.md                  # English README (this file)
 ├── README.ja.md               # Japanese README
 ├── LICENSE                    # Repository MIT license
@@ -54,8 +57,10 @@ pstack-agy/
 │   └── antigravity.md         # Source harness adapter copied to dist/pstack/docs/harness/antigravity.md
 ├── scripts/
 │   ├── fetch-upstream.mjs     # Checks out the pinned commit from upstream.json into upstream/
+│   ├── sync-upstream.mjs      # Moves the pin to upstream HEAD when pstack/ changed
 │   ├── build.mjs              # Transforms upstream/pstack -> dist/pstack and runs static validation
-│   └── build.test.mjs         # Unit & regression tests (node:test)
+│   ├── build.test.mjs         # Unit & regression tests (node:test)
+│   └── sync-upstream.test.mjs # Tests for sync-upstream.mjs (node:test)
 └── dist/
     └── pstack/                # Generated Antigravity native plugin
 ```
@@ -82,7 +87,7 @@ node scripts/build.mjs
 node scripts/build.mjs --check
 
 # 4. Run unit and regression tests
-node --test scripts/build.test.mjs
+node --test scripts/build.test.mjs scripts/sync-upstream.test.mjs
 
 # 5. Run Antigravity's strict plugin validator directly
 agy plugin validate --strict ./dist/pstack
@@ -90,10 +95,23 @@ agy plugin validate --strict ./dist/pstack
 
 ### Syncing with Upstream Updates
 
-1. Update `./upstream/` to the target commit of `cursor/plugins`.
-2. Update `commit` and `committedAt` in [`upstream.json`](./upstream.json).
-3. Run `node scripts/build.mjs` and `node --test scripts/build.test.mjs` (update [`adapter/antigravity.md`](./adapter/antigravity.md) or [`scripts/build.mjs`](./scripts/build.mjs) if new Cursor terms, skills, or agents were introduced).
-4. Inspect `git diff dist/pstack` and commit the updated files.
+[`.github/workflows/upstream-sync.yml`](./.github/workflows/upstream-sync.yml) runs daily at 06:17 JST and on manual dispatch. When `cursor/plugins` changes `pstack/` or `scripts/generate-pstack-harness-trees.mjs`, it opens or updates a **draft** pull request from the `upstream-sync` branch with the new pin, the rebuilt `dist/pstack`, the upstream commits, and check results. Commits elsewhere in `cursor/plugins` do not open a PR. If the build or tests fail, the PR still opens with the `needs-adapter` label and the failing output.
+
+Marking the PR ready for review and merging it stay manual:
+
+1. Review the PR body and the `dist/pstack` diff. If checks failed, update [`adapter/antigravity.md`](./adapter/antigravity.md) or [`scripts/build.mjs`](./scripts/build.mjs) on the `upstream-sync` branch and rebuild.
+2. Run `agy plugin validate --strict ./dist/pstack` locally, and update the skill and subagent counts in both READMEs if the PR body marks a change.
+3. Mark the PR ready for review and merge it once `ci` passes.
+
+Once the PR is ready for review or has commits from people, the scheduled run leaves it untouched. To catch up by hand, on that branch or any other:
+
+```bash
+node scripts/sync-upstream.mjs   # Moves the pin in upstream.json to upstream HEAD if pstack/ changed
+node scripts/build.mjs
+node --test scripts/build.test.mjs scripts/sync-upstream.test.mjs
+```
+
+The workflow needs **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**. In a public repository, GitHub disables scheduled workflows after 60 days without repository activity; re-enable `upstream-sync` from the Actions tab if that happens.
 
 ## License & Attribution
 
