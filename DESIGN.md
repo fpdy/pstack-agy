@@ -24,8 +24,8 @@
 以下の機能は Antigravity 側のプラットフォーム制約により Cursor と完全同等にはならず、設計上の前提として割り切る。
 
 - **異種ベンダーモデル混在のクロスジャッジ**:
-  - `pstack` 本家は Opus 5.5 / Fable 5.2 / Gemini 4 Neon をサブエージェント単位で混在させるが、Antigravity の `invoke_subagent` で指定できる `Model` は `inherit` / `pro` / `flash` / `flash_lite` の 4 段階のみ。
-  - `arena` / `interrogate` / レビューパネル等は単一モデル系へのフォールバックで動作させる。
+  - `pstack` 本家は Opus 5.5 / Fable 5.2 / Gemini 4 Neon をサブエージェント単位で混在させるが、Antigravity の `invoke_subagent` で指定できる `Model` は `inherit` / `pro` / `flash` / `flash_lite` の 4 段階のみ（Antigravity 本体自体はモデルピッカーや `/swarm` で複数モデル系を扱えるが、`invoke_subagent` のパラメータがティア指定のみ）。
+  - `arena` の Phase C（cross-judge）は `arena/SKILL.md` の仕様（「親と別ベンダーのモデルが使えない場合はスキップしてその旨を記載」）に従い、スキップして合成レポートに明記する。`interrogate` 等のレビューパネルは `inherit` で動作させる。
 - **Cursor 専用機能**:
   - `automations/benny/`（Cursor Automations 連携）、Bugbot の起動・待機・設定、Cursor Cloud Agents（`environment: "cloud"` の専用 VM 管理）はスキップ扱いとする（PR 上の既存コメントを `gh` で読む、ローカル worktree として `Workspace: "share"` / `"branch"` を使う代替は可）。
 - **別プラグイン `cursor-team-kit` への依存**:
@@ -42,15 +42,13 @@
 - **本家仕様への準拠**:
   - 各スキルの `disable-model-invocation` 設定は本家の記述をそのまま維持する（強制付与も削除もしない）。
   - `disable-model-invocation: true` のスキルはモデルの `<skills>` カタログには並ばないが、ユーザーの `/` スラッシュコマンド補完メニューには表示される（59 個すべてが補完候補に出る挙動は本家 Cursor / Claude Code と同等であり許容する）。
-  - Cursor 固有の frontmatter フィールド（`icon`, `color`）のみビルド時に除去する。
+  - Cursor 固有の frontmatter フィールド（`icon`, `color`, `paths`）のみビルド時に除去する（`typescript-best-practices` の `paths:` は Antigravity の `SKILL.md` で無視されるため削除し、`rules/` の `trigger: glob` への自動変換は `disable-model-invocation: true` の手動呼び出し意図を変えるため行わない）。
 
-### 2.2 ビルトインスキル `/swarm` との名前衝突回避
+### 2.2 ビルトインスキル `/swarm` との混同・衝突回避
 
-Antigravity のビルトインスキルと `pstack` の 59 スキルを突合すると、**`swarm` のみが衝突する**（Antigravity ビルトイン `native_swarm/SKILL.md` の `name` が `swarm`）。
+Antigravity のビルトインスキルと `pstack` の 59 スキルを突合すると、**`swarm` のみが名前一致する**（Antigravity ビルトイン `native_swarm/SKILL.md` の `name` が `swarm`）。
 
-Antigravity の読み込み優先度はグローバルプラグイン（`~/.gemini/config/plugins/`）がビルトインより高いため、`pstack` 側の `skills/swarm/` をそのまま配置するとビルトインの `/swarm` が上書きされて使えなくなる。
-
-これを防ぐため、ビルド時に以下のリネームを行う。
+`docs/customization-discovery` ではプラグイン由来スキルは `<plugin>:<skill>` で名前衝突しないと記載されている一方、`docs/build-plugins` / `docs/plugins` および実機のシステムプロンプト・スラッシュコマンド補完ではプラグインスキルも接頭辞なしの `/<name>` として公開される挙動が見られる。また、同名のビルトイン `/swarm` コマンドや `swarm` ツールとの取り違え（エージェントが `poteto-swarm` スキル手順の代わりにビルトイン `swarm` ツールを誤起動するリスク）を防ぐ目的もあるため、ビルド時に以下のリネームを行う。
 
 1. ディレクトリを `skills/swarm/` → `skills/poteto-swarm/` へリネームする。
 2. `skills/poteto-swarm/SKILL.md` の frontmatter `name` を `poteto-swarm` に書き換える。
@@ -66,12 +64,14 @@ Antigravity の読み込み優先度はグローバルプラグイン（`~/.gemi
 ```text
 pstack-agy/
 ├── DESIGN.md                  # 本設計書
-├── LICENSE
+├── NOTICE                     # upstream (cursor/plugins, MIT) の派生元表示
+├── upstream.json              # upstream 取得元リポジトリ・固定コミットハッシュ
 ├── adapter/
 │   └── antigravity.md         # Antigravity 用ツール・パス・モデル対応表（生成先: docs/harness/antigravity.md）
 ├── scripts/
-│   └── build.mjs              # upstream pstack -> dist/pstack 変換 & 静的検証スクリプト
-├── upstream/                  # (任意) git submodule または取得先キャッシュ
+│   ├── build.mjs              # upstream pstack -> dist/pstack 変換 & 静的検証スクリプト
+│   └── build.test.mjs         # node:test によるユニット・回帰テスト
+├── upstream/                  # .gitignore 対象（upstream.json の commit を取得する作業キャッシュ）
 └── dist/
     └── pstack/                # 生成された Antigravity ネイティブプラグイン一式
 ```
@@ -80,9 +80,11 @@ pstack-agy/
 
 ```text
 dist/pstack/
-├── plugin.json                # Antigravity スキーマ準拠のマニフェスト
-├── README.md                  # ユーザー向けドキュメント
+├── plugin.json                # Antigravity スキーマ準拠のマニフェスト（logo 指定含む）
+├── README.md                  # Antigravity 向け導入手順を追記したドキュメント
 ├── LICENSE
+├── assets/
+│   └── logo.png               # upstream/pstack/assets/logo.png から同梱（512x512）
 ├── agents/
 │   ├── poteto-agent.md        # AGY 向け frontmatter・パス探索先へ変換済み
 │   └── comment-sicko.md       # AGY 向け frontmatter へ変換済み
@@ -148,19 +150,23 @@ In Antigravity, read [the Antigravity adapter](../../docs/harness/antigravity.md
 | 他スキル呼び出し（`/name` または `the **name** skill`） | `read_file` で `<pstack>/skills/<name>/SKILL.md` を読んで従う（`swarm` は `poteto-swarm` を読む。ユーザーに案内する際は `/<name>`） |
 | `Grep`, `Glob` | `run_command` 内の `rg` / `find` |
 | `Read`, `Edit`, `Write` | `read_file`, `edit_file`, `write_file` |
+| `/loop` | `schedule` ツール（定期 cron / ワンショットタイマー）または `/goal` を案内（Cursor の `/loop <predicate>` 構文は非対応） |
+| `create-skill` | Antigravity ビルトイン `agy-customizations` スキルを参照して `skills/<name>/SKILL.md` を作成 |
+| `Plan Mode` / `Custom Modes` | `/plan` で代替（Cursor の `Option+Enter` 常駐 Custom Mode は非対応のためタスクごとに `/poteto-mode` を呼ぶ） |
+| `Project worker` | 隔離された `invoke_subagent` ワーカー（`TypeName: "poteto-agent"` または `"self"`, `Workspace: "share"` / `"branch"`） |
 
 ### 4.3 サブエージェント対応表
 
 | pstack (Cursor) | Antigravity (`invoke_subagent`) |
 | :--- | :--- |
 | `subagent_type: "generalPurpose"` | `TypeName: "self"` |
-| `subagent_type: "poteto-agent"` | `TypeName: "poteto-agent"`（プラグイン同梱 `agents/poteto-agent.md`） |
+| `subagent_type: "poteto-agent"` | `TypeName: "poteto-agent"`（プラグイン同梱 `agents/poteto-agent.md`、`model: inherit` のため `poteto-mode` の Opus 5.5 既定注記は非該当） |
 | `subagent_type: "comment-sicko"` | `TypeName: "comment-sicko"`（プラグイン同梱 `agents/comment-sicko.md`） |
-| `readonly: true` | `TypeName: "research"`（read-only サンドボックスで実行。ネットワーク不可・MCP なしのため、MCP が必要な場合は `self` を使いプロンプトで編集禁止を指示する） |
+| `readonly: true` | `TypeName: "research"`（`generalPurpose` と併記時は `readonly: true` 優先。MCP/ネットワークが必要な場合のみ `self` + 編集禁止指示 + `git status` 確認） |
 | `readonly: false` | `TypeName: "self"` または対象エージェント |
 | `environment: "cloud"` | `Workspace: "share"` または `"branch"`（ローカルで worktree / クローン隔離） |
 | `environment: "local"` | `Workspace: "inherit"`（省略可） |
-| `cloud_base_branch: <b>` | 起動したワーカーへのプロンプト冒頭で `<b>` をチェックアウトするよう指示する |
+| `cloud_base_branch: <b>` | 複数 worktree ワーカーのブランチ衝突を避けるため、`<b>` を直接 checkout せず `git switch -c <unique-worker-branch> <b>`（または `--detach`）で派生ブランチを作成するよう指示 |
 | `run_in_background: true` | 省略（`invoke_subagent` はデフォルトでバックグラウンド実行） |
 | `resume` | 既存の `conversationId` に対して `send_message` を呼ぶ |
 | `file_attachments` | `Prompt` 内に絶対パスを記載する |
@@ -171,33 +177,35 @@ In Antigravity, read [the Antigravity adapter](../../docs/harness/antigravity.md
 
 ### 4.4 モデルマッピング規約
 
-Cursor のモデルスラッグは `invoke_subagent` の `Model` にそのまま渡せないため、以下のルールで変換する。
+`invoke_subagent` の `Model` に渡せる値は `inherit` / `pro` / `flash` / `flash_lite` の 4 段階のみであるため、すべてのロールの既定値を `inherit`（`invoke_subagent` の既定と一致）とし、検証・レビュー役を暗黙に `flash` へ落とさない。
 
 | pstack の指定 | Antigravity (`invoke_subagent` の `Model`) | 備考 |
 | :--- | :--- | :--- |
-| 最上位・複雑タスク（`claude-*-xhigh*`, 実装・設計） | `inherit` または `pro` | 原則 `inherit`（親セッションモデル継承） |
-| 軽量・定型タスク（`swarm workers`, 機械的編集・検証） | `flash` | 高速・低コスト枠 |
-| 極小タスク | `flash_lite` | 単純作業向け |
-| `auto` / `inherit-parent` | `inherit`（省略） | 親セッションモデルをそのまま使用 |
-| 異種ベンダー指定（`claude-fable-*`, `claude-opus-*`, `gemini-*`, `grok-*`, `gpt-*` のクロスジャッジ枠） | `inherit`（省略） | 単一系フォールバックとして実行し、その旨をレポートに 1 行明記する |
+| `claude-*`（`xhigh` / `high` 等すべて） | `inherit`（省略可） | 明示的ステップアップ時のみ `pro` |
+| `grok-*`, `gpt-*`, `gemini-*` | `inherit`（省略可） | `arena` Phase C の cross-judge は異種ベンダー選択不可のためスキップし、合成レポートに明記する |
+| `auto` / `inherit-parent` | `inherit`（省略可） | 親セッションモデルをそのまま使用 |
+| `swarm workers`（機械的編集のみ低コスト化したい場合） | 既定 `inherit`（`pstack-models.md` 指定時のみ `flash` / `flash_lite`） | 検証役には `flash` を自動適用しない |
+| `pstack-models.mdc`（`~/.cursor/rules/pstack-models.mdc`） | ユーザー設定領域の `~/.gemini/config/rules/pstack-models.md`（プラグイン内は更新で上書きされるため保存先にしない） |
 
 ### 4.5 パス・トランスクリプト・ルール・`setup-pstack` 対応表
 
 | pstack (Cursor) | Antigravity |
 | :--- | :--- |
-| `~/.cursor/plugins/` | `~/.gemini/config/plugins/` |
+| `~/.cursor/plugins/` | `.agents/plugins/`, `~/.gemini/config/plugins/` |
 | `.cursor/skills/`, `~/.cursor/skills/` | `.agents/skills/`, `~/.gemini/config/skills/` |
-| `.cursor/rules/*.mdc` / always-applied rule | `.agents/rules/*.md` / `~/.gemini/config/rules/*.md`（プラグイン独自ルールは `rules/`） |
-| `pstack-models.mdc`（`~/.cursor/rules/pstack-models.mdc`） | ユーザー設定領域の `~/.gemini/config/rules/pstack-models.md`（プラグイン内は更新で上書きされるため保存先にしない） |
-| `~/.cursor/projects/<slug>/agent-transcripts/` | `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` |
+| `.cursor/rules/*.mdc` / always-applied rule | `.agents/rules/*.md` / `~/.gemini/config/rules/*.md`（`alwaysApply: true` の代わりに `trigger: always_on` を使用） |
+| `pstack-models.mdc`（`~/.cursor/rules/pstack-models.mdc`） | ユーザー設定領域の `~/.gemini/config/rules/pstack-models.md`（`/setup-pstack` 実行時のみ生成される十数行のルールであり、upstream の設計に合わせて意図的に `trigger: always_on` とする） |
+| `~/.cursor/projects/<slug>/agent-transcripts/` | App: `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` / CLI: `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`（または `$ANTIGRAVITY_APP_DATA_DIR/brain/...`）。省略行がある場合は `transcript_full.jsonl` を参照。現在会話は `$ANTIGRAVITY_CONVERSATION_ID`、他プロジェクト除外は `$ANTIGRAVITY_PROJECT_ID` と `conversations` スキルの `ListConversations` を併用する |
 | `https://github.com/cursor/plugins/blob/main/pstack/<path>` | プラグイン内にファイルが存在する場合は `<pstack>/<path>` を優先してローカル参照する |
 
-- **`setup-pstack` の扱い**: `setup-pstack` を実行する場合、検出可能なモデル選択肢は `inherit` / `pro` / `flash` / `flash_lite` の 4 段階とし、設定の書き出し先は `~/.gemini/config/rules/pstack-models.md`（frontmatter `trigger: always_on`）とする。
+- **`setup-pstack` の扱い**: `setup-pstack` を実行する場合、検出可能なモデルティアは `inherit` / `pro` / `flash` / `flash_lite`（および `inherit-parent` / `auto`）とし、予算マッピング（`large`→`inherit`/`pro`, `medium`→`inherit`+`swarm workers: flash`, `small`→`flash`/`flash_lite`）の上で `~/.gemini/config/rules/pstack-models.md`（frontmatter `trigger: always_on`）へ書き出す。
 
 ### 4.6 Cursor 固有機能の扱い
 
-- **Cursor Automations / Bugbot 起動・設定 / Cloud Agents 管理**:
-  - 実行不可のため `Skipped in Antigravity: <step>. <reason>.` を 1 行出力して次へ進む（PR の既存 Bugbot コメントの閲覧のみ `gh` で実行可）。
+- **Cursor Automations / Cloud Agents 管理**:
+  - 実行不可のため `Skipped in Antigravity: <step>. <reason>.` を 1 行出力して次へ進む。
+- **Bugbot**:
+  - PR の既存 Bugbot コメントは `gh` CLI で確認・対応する。Bugbot の起動・待機・設定ステップは **PR に Bugbot の check もコメントも存在しない場合のみ**スキップする。
 - **built-in PR tool**:
   - `gh pr create` 等の CLI コマンドで実行する（スキップ対象ではない）。
 - **`control-ui`（`cursor-team-kit`）**:
@@ -216,20 +224,21 @@ Antigravity のカスタムサブエージェント仕様（`https://antigravity
 - `subagent: true` と `mainAgent: false` を明示する。
   - Antigravity では `mainAgent` のデフォルトが `true` のため、無指定だと `poteto-agent` や `comment-sicko` が App/CLI のプライマリエージェント選択 UI（`/agents`）に露出してしまうのを防ぐ。
 - **`tools` フィールドの扱い**:
-  - Antigravity の公式ドキュメント間で `tools` 省略時のデフォルト挙動に記述揺れがあり（`build-plugins` は全ツール、`subagents` は `[]`）、かつ存在しないツール名を記載するとサブエージェントがハングする既知の不具合が報告されている。
-  - そのため、`poteto-agent`（ファイル読み書き・コマンド実行・サブエージェント起動が必要）と `comment-sicko`（コメント削除と調査コマンド実行が必要）について、最小限の有効ツールセットを明示するべきか省略可能かを、実装時に `agy plugin validate` および実機起動テストで必ず検証した上で確定する。
+  - Antigravity の公式ドキュメント間で `tools` 省略時のデフォルト挙動に記述揺れがあり（`build-plugins` は全ツール、`subagents` は `[]`、同梱 `migrate-agent-settings` スキルは「省略すると読み取り専用の小さなセットになるため必ず明示せよ」）、かつ存在しないツール名を記載するとサブエージェントがハングする既知の不具合が報告されている。
+  - そのため、`tools` は省略せず、許可リスト（`ALLOWED_AGENT_TOOLS`）で検証済みの最小有効ツールセットを明示的に出力する。
 
 ### 5.2 `poteto-agent.md` の変換
 
 1. Cursor 固有フィールド `is_background: true` を削除する。
-2. `model: claude-opus-5-5-xhigh-fast` を `model: inherit` に書き換える（または削除しデフォルト `inherit` にする）。
-3. 本文中の探索パスとバージョン比較ロジック（`~/.cursor/plugins/` および `.cursor-plugin/plugin.json`）を、Antigravity のプラグインパス（`~/.gemini/config/plugins/pstack/skills/poteto-mode/SKILL.md` および `.agents/plugins/pstack/skills/poteto-mode/SKILL.md`）に書き換える。
-4. アダプタ参照（`<pstack>/docs/harness/antigravity.md`）を必要に応じて案内する。
+2. `model: claude-opus-5-5-xhigh-fast` を `model: inherit` に書き換える。
+3. `tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]` を明示する。
+4. 本文中の探索パスとバージョン比較ロジック（`~/.cursor/plugins/` および `.cursor-plugin/plugin.json`）を、Antigravity の優先順位に従ってワークスペース先行（`.agents/plugins/pstack/skills/poteto-mode/SKILL.md` → `~/.gemini/config/plugins/pstack/skills/poteto-mode/SKILL.md`）に書き換え、置換漏れを静的検証で検出する。
 
 ### 5.3 `comment-sicko.md` の変換
 
 1. frontmatter に `subagent: true` / `mainAgent: false` を追加する。
-2. 本文中の `/why` 等の参照はアダプタ表に従って処理されるため原則維持する。
+2. コメント削除と diff 作成（`no-comments/SKILL.md` の実運用）に必要な `tools: [read_file, edit_file, run_command, manage_task]` を明示する。
+3. 未知の `agents/*.md` が upstream に追加された場合はビルド時検証でエラーとして検出し、無変換の素通りを防ぐ。
 
 ---
 
@@ -257,12 +266,14 @@ node scripts/build.mjs --src <path-to-upstream-pstack> --check
    - 全 `.md` ファイル内の `../swarm/`、`` `/swarm` ``、`the **swarm** skill` 等を `poteto-swarm` へ置換する（`swarm workers` 等のモデル設定ロール名は置換対象外とする）。
 3. **アダプタ参照行の注入**:
    - 本家の `TERMS` + `ROUTE_KEY` 相当の判定ロジックを実行し、Cursor 用語を含むスキルの `SKILL.md` の H1 見出し直下に `docs/harness/antigravity.md` への参照 1 行を注入する（`../../docs/harness/antigravity.md`）。
-4. **`agents/` の変換**:
+4. **`agents/` と `worktree-audit.sh` の変換**:
    - §5 のルールに従って `agents/poteto-agent.md` および `agents/comment-sicko.md` を変換し `dist/pstack/agents/` へ出力する。
+   - `skills/poteto-mode/scripts/worktree-audit.sh` のトランスクリプト探索先を Antigravity App/CLI の `brain` ディレクトリ（`$ANTIGRAVITY_APP_DATA_DIR/brain`, `~/.gemini/antigravity-cli/brain`）優先＋Cursor フォールバックへ書き換える。
 5. **固定資産・マニフェスト出力**:
    - `adapter/antigravity.md` を `dist/pstack/docs/harness/antigravity.md` へコピー。
-   - `plugin.json` から許可フィールドのみを抽出・`$schema` を差し替えて出力。
-   - `docs/guide/`, `README.md`, `LICENSE` をコピーし、範囲外（`automations/`, `assets/` 等）へのリンクは本家同様 GitHub URL へ変換する。
+   - `assets/logo.png` を同梱し、`plugin.json` から許可フィールドのみを抽出・`$schema` / `logo` を設定して出力。
+   - `docs/guide/`, `README.md`（Antigravity 導入手順を追記）, `LICENSE` をコピーし、範囲外（`automations/` 等）へのリンクは本家同様 GitHub URL へ変換する。
+   - 出力時は `--out` の安全検証（`/`・`$HOME`・リポジトリルート・`src` 祖先を拒否）を行った上で一時ディレクトリに生成し、`agy plugin validate --strict` 成功後に原子的に置換する。
 
 ### 6.3 静的検証（`--check` およびビルド時検証）
 
@@ -302,7 +313,7 @@ node scripts/build.mjs --src <path-to-upstream-pstack> --check
 
 ### 7.2 Upstream 更新への追従手順
 
-1. `upstream/`（`cursor/plugins`）の最新 `main` を取得する。
+1. `upstream/`（`cursor/plugins`）の最新 `main` を取得し、`upstream.json` の `commit` と `committedAt` を更新する。
 2. `node scripts/build.mjs` を実行して `dist/pstack/` を再生成する。
-3. 静的検証および `agy plugin validate --strict ./dist/pstack` が通ることを確認する（新スキルや新 Cursor 用語が追加されていれば `adapter/antigravity.md` 等を更新して再ビルド）。
+3. 静的検証・`node --test scripts/build.test.mjs`・`agy plugin validate --strict ./dist/pstack` が通ることを確認する（新スキルや新 Cursor 用語、未知の `agents/*.md` が追加されていれば `adapter/antigravity.md` や `scripts/build.mjs` を更新して再ビルド）。
 4. `git diff dist/pstack` で差分を確認し、コミットする。

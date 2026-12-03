@@ -1,18 +1,31 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, posix, relative, resolve as resolvePath } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, posix, relative, resolve as resolvePath, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_SRC = join(ROOT, "upstream", "pstack");
 const DEFAULT_OUT = join(ROOT, "dist", "pstack");
 const ADAPTER_SRC = join(ROOT, "adapter", "antigravity.md");
 const ADAPTER_DEST = "docs/harness/antigravity.md";
+const UPSTREAM_PIN = join(ROOT, "upstream.json");
 const GUIDE = "docs/guide";
 const GITHUB = "https://github.com/cursor/plugins";
-const LINK_RE = /\]\(([^)\s]+)\)/g;
+const LINK_RE = /\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g;
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const BUILTIN_SKILL_NAMES = new Set([
@@ -52,6 +65,32 @@ const ALLOWED_MANIFEST_KEYS = new Set([
   "extensions",
 ]);
 
+const ALLOWED_AGENT_TOOLS = new Set([
+  "read_file",
+  "edit_file",
+  "write_file",
+  "run_command",
+  "manage_task",
+  "search_web",
+  "send_message",
+  "invoke_subagent",
+  "manage_subagents",
+  "ask_question",
+  "update_steps",
+  "update_focus",
+  "schedule",
+  "call_mcp_tool",
+  "list_resources",
+  "read_resource",
+]);
+
+const CURSOR_ONLY_ROW_TOKENS = [
+  "Cursor Automations",
+  "Bugbot",
+  "Cloud Agents",
+  "built-in PR tool",
+];
+
 const TERMS = [
   { key: "`Task`", re: /`Task`|\bTask (tool|subagent|call)/ },
   { key: "`AskQuestion`", re: /AskQuestion/ },
@@ -82,14 +121,37 @@ function parseArgs(argv) {
   let src = DEFAULT_SRC;
   let out = DEFAULT_OUT;
   let check = false;
+  let requireAgy = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--src") src = resolvePath(argv[++i]);
     else if (arg === "--out") out = resolvePath(argv[++i]);
     else if (arg === "--check") check = true;
+    else if (arg === "--require-agy") requireAgy = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
-  return { src, out, check };
+  return { src, out, check, requireAgy };
+}
+
+function assertSafeOutDir(outDir, srcDir) {
+  const resolvedOut = resolvePath(outDir);
+  const resolvedRoot = resolvePath(ROOT);
+  const resolvedSrc = resolvePath(srcDir);
+  const home = process.env.HOME ? resolvePath(process.env.HOME) : null;
+
+  if (dirname(resolvedOut) === resolvedOut) {
+    throw new Error(`Refusing unsafe --out path (filesystem root): ${resolvedOut}`);
+  }
+  if (home && resolvedOut === home) {
+    throw new Error(`Refusing unsafe --out path (HOME directory): ${resolvedOut}`);
+  }
+  if (resolvedOut === resolvedRoot || resolvedOut === resolvedSrc) {
+    throw new Error(`Refusing unsafe --out path (matches repo root or src): ${resolvedOut}`);
+  }
+  const isAncestor = (parent, child) => child === parent || child.startsWith(`${parent}${sep}`);
+  if (isAncestor(resolvedOut, resolvedRoot) || isAncestor(resolvedOut, resolvedSrc)) {
+    throw new Error(`Refusing unsafe --out path (ancestor of repo root or src): ${resolvedOut}`);
+  }
 }
 
 function walk(dir) {
@@ -105,9 +167,9 @@ function readEntry(path) {
 }
 
 function splitFrontmatter(text) {
-  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*)|$)/);
   if (!match) return { frontmatter: null, body: text };
-  return { frontmatter: match[1], body: match[2] };
+  return { frontmatter: match[1], body: match[2] ?? "" };
 }
 
 function stripFrontmatterKeys(frontmatter, keysToStrip) {
@@ -135,7 +197,11 @@ function upsertFrontmatterKey(frontmatter, key, value) {
   const idx = lines.findIndex((l) => l.startsWith(`${key}:`));
   const formatted = `${key}: ${value}`;
   if (idx >= 0) {
-    lines[idx] = formatted;
+    let end = idx + 1;
+    while (end < lines.length && !/^[A-Za-z0-9_-]+:/.test(lines[end])) {
+      end++;
+    }
+    lines.splice(idx, end - idx, formatted);
   } else {
     lines.push(formatted);
   }
@@ -148,7 +214,7 @@ function extractFrontmatterField(frontmatter, key) {
     const line = lines[i];
     if (!line.startsWith(`${key}:`)) continue;
     const raw = line.slice(key.length + 1).trim();
-    if (raw === ">-" || raw === ">" || raw === "|-" || raw === "|") {
+    if (/^[>|][+-]?$/.test(raw)) {
       const block = [];
       for (let j = i + 1; j < lines.length; j++) {
         if (/^[A-Za-z0-9_-]+:/.test(lines[j])) break;
@@ -161,9 +227,32 @@ function extractFrontmatterField(frontmatter, key) {
   return undefined;
 }
 
+function parseAgentTools(frontmatter) {
+  if (!frontmatter) return null;
+  const lines = frontmatter.split(/\r?\n/);
+  const idx = lines.findIndex((l) => /^tools:/.test(l));
+  if (idx < 0) return null;
+  const inline = lines[idx].slice("tools:".length).trim();
+  if (inline.startsWith("[") && inline.endsWith("]")) {
+    return inline
+      .slice(1, -1)
+      .split(",")
+      .map((s) => s.trim().replace(/^(["'])(.*)\1$/, "$2"))
+      .filter(Boolean);
+  }
+  const items = [];
+  for (let i = idx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^[A-Za-z0-9_-]+:/.test(line)) break;
+    const m = line.match(/^\s*-\s+(.+?)\s*$/);
+    if (m) items.push(m[1].replace(/^(["'])(.*)\1$/, "$2"));
+  }
+  return items;
+}
+
 function rewriteSwarmReferences(text) {
   return text
-    .replace(/(?<![A-Za-z0-9_-])(\.\.\/|skills\/)swarm(\/|(?=["'`)\s]|$))/g, "$1poteto-swarm$2")
+    .replace(/(?<!https?:\/\/[^\s)]*)(?<![A-Za-z0-9_-])(\.\.\/|skills\/)swarm(\/|(?=["'`)\s.,;:!?]|$))/g, "$1poteto-swarm$2")
     .replace(/`\/swarm`/g, "`/poteto-swarm`")
     .replace(/(^|[\s([`"'])\/swarm(?=$|[\s.,;:!?)\]`"'])/gm, "$1/poteto-swarm")
     .replace(/\b(the \*\*)swarm(\*\* skill)\b/gi, "$1poteto-swarm$2")
@@ -171,10 +260,44 @@ function rewriteSwarmReferences(text) {
     .replace(/`swarm`(?!\s*workers)/g, "`poteto-swarm`");
 }
 
+function injectAdapterAfterH1(body, adapterLine) {
+  const lines = body.split(/\r?\n/);
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && /^# /.test(line)) {
+      let next = i + 1;
+      while (next < lines.length && lines[next].trim() === "") next++;
+      const before = lines.slice(0, i + 1);
+      const after = lines.slice(next);
+      return [...before, "", adapterLine, "", ...after].join("\n");
+    }
+  }
+  return null;
+}
+
+function stripMarkdownFences(text) {
+  const lines = text.split(/\r?\n/);
+  const out = [];
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) out.push(line);
+  }
+  return out.join("\n");
+}
+
 function transformSkillFile(text, isSwarmSkill) {
   const { frontmatter, body } = splitFrontmatter(text);
   if (frontmatter === null) return rewriteSwarmReferences(text);
-  let fm = stripFrontmatterKeys(frontmatter, new Set(["icon", "color"]));
+  let fm = stripFrontmatterKeys(frontmatter, new Set(["icon", "color", "paths"]));
   fm = rewriteSwarmReferences(fm);
   if (isSwarmSkill) {
     fm = upsertFrontmatterKey(fm, "name", "poteto-swarm");
@@ -188,10 +311,16 @@ function transformPotetoAgent(text) {
   fm = upsertFrontmatterKey(fm, "model", "inherit");
   fm = upsertFrontmatterKey(fm, "subagent", "true");
   fm = upsertFrontmatterKey(fm, "mainAgent", "false");
+  fm = upsertFrontmatterKey(fm, "tools", "[read_file, edit_file, write_file, run_command, manage_task, search_web]");
 
+  const pattern =
+    /With no path, before any other work, search `~\/\.cursor\/plugins\/` for a file whose path ends in `skills\/poteto-mode\/SKILL\.md`\. If more than one file matches, use the copy whose `\.cursor-plugin\/plugin\.json` has the highest `version`\./;
+  if (!pattern.test(body)) {
+    throw new Error("poteto-agent.md did not match expected upstream ~/.cursor/plugins/ lookup sentence");
+  }
   const updatedBody = rewriteSwarmReferences(body).replace(
-    /With no path, before any other work, search `~\/\.cursor\/plugins\/` for a file whose path ends in `skills\/poteto-mode\/SKILL\.md`\. If more than one file matches, use the copy whose `\.cursor-plugin\/plugin\.json` has the highest `version`\./,
-    "With no path, before any other work, check `~/.gemini/config/plugins/pstack/skills/poteto-mode/SKILL.md` (or `.agents/plugins/pstack/skills/poteto-mode/SKILL.md` in the workspace)."
+    pattern,
+    "With no path, before any other work, check `.agents/plugins/pstack/skills/poteto-mode/SKILL.md` in the workspace first, then `~/.gemini/config/plugins/pstack/skills/poteto-mode/SKILL.md`."
   );
   return `---\n${fm}\n---\n${updatedBody}`;
 }
@@ -200,10 +329,65 @@ function transformCommentSicko(text) {
   const { frontmatter, body } = splitFrontmatter(text);
   let fm = upsertFrontmatterKey(frontmatter, "subagent", "true");
   fm = upsertFrontmatterKey(fm, "mainAgent", "false");
+  fm = upsertFrontmatterKey(fm, "tools", "[read_file, edit_file, run_command, manage_task]");
   return `---\n${fm}\n---\n${rewriteSwarmReferences(body)}`;
 }
 
-function buildManifest(srcManifestPath) {
+function patchWorktreeAuditScript(text) {
+  const oldBlock = `# Transcripts dir: ~/.cursor/projects/<slugified-repo-path>/agent-transcripts.
+slug=$(printf '%s' "$main_wt" | sed 's#^/##; s#/#-#g')
+transcripts="$HOME/.cursor/projects/$slug/agent-transcripts"`;
+
+  const oldSearch = `\tif [ -d "$transcripts" ]; then
+\t\tf=$(rg -l -e "\${wt}/" -e "\${wt}\\"" "$transcripts" 2>/dev/null \\
+\t\t\t| xargs stat "\${stat_fmt[@]}" 2>/dev/null | sort -rn | head -1)
+\t\tif [ -n "$f" ]; then last_ts=$(echo "$f" | awk '{print $1}')
+\t\t\tlast=$(fmt_day "$last_ts" 2>/dev/null); fi
+\tfi`;
+
+  if (!text.includes(oldBlock) || !text.includes(oldSearch)) {
+    throw new Error("worktree-audit.sh did not match expected upstream transcript lookup block");
+  }
+
+  const newBlock = `# Transcript dirs: Antigravity App/CLI brain logs, with Cursor transcripts as fallback.
+slug=$(printf '%s' "$main_wt" | sed 's#^/##; s#/#-#g')
+transcript_dirs=()
+for agy_root in "\${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-cli"; do
+\t[ -d "$agy_root/brain" ] && transcript_dirs+=("$agy_root/brain")
+done
+[ -d "$HOME/.cursor/projects/$slug/agent-transcripts" ] && transcript_dirs+=("$HOME/.cursor/projects/$slug/agent-transcripts")`;
+
+  const newSearch = `\tif [ \${#transcript_dirs[@]} -gt 0 ]; then
+\t\tf=$(rg -l -e "\${wt}/" -e "\${wt}\\"" "\${transcript_dirs[@]}" 2>/dev/null \\
+\t\t\t| xargs stat "\${stat_fmt[@]}" 2>/dev/null | sort -rn | head -1)
+\t\tif [ -n "$f" ]; then last_ts=$(echo "$f" | awk '{print $1}')
+\t\t\tlast=$(fmt_day "$last_ts" 2>/dev/null); fi
+\tfi`;
+
+  return text.replace(oldBlock, newBlock).replace(oldSearch, newSearch);
+}
+
+function patchReadme(text) {
+  const rewritten = rewriteSwarmReferences(text);
+  const antigravitySection = `
+in antigravity:
+
+\`\`\`bash
+agy plugin install ./dist/pstack
+# or symlink for local development:
+ln -s "$(pwd)/dist/pstack" ~/.gemini/config/plugins/pstack
+\`\`\`
+
+the [antigravity adapter](./docs/harness/antigravity.md) maps cursor names in pstack skills to antigravity. note that \`swarm\` is renamed to \`/poteto-swarm\` to avoid confusion with antigravity's built-in \`/swarm\` command.
+`;
+  const marker = "\nclaude code installs a generated copy";
+  if (rewritten.includes(marker)) {
+    return rewritten.replace(marker, `${antigravitySection}${marker}`);
+  }
+  return rewritten.replace(/^## get started$/m, `${antigravitySection}\n## get started`);
+}
+
+function buildManifest(srcManifestPath, hasLogo) {
   const raw = JSON.parse(readFileSync(srcManifestPath, "utf8"));
   const manifest = {
     $schema: "https://antigravity.google/schemas/v1/plugin.json",
@@ -211,6 +395,7 @@ function buildManifest(srcManifestPath) {
     displayName: "pstack",
     version: raw.version,
     description: raw.description,
+    logo: hasLogo ? "assets/logo.png" : undefined,
     author: raw.author,
     homepage: raw.homepage,
     repository: typeof raw.repository === "string" ? raw.repository : raw.repository?.url,
@@ -228,8 +413,17 @@ function buildManifest(srcManifestPath) {
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
+function decodeTarget(href) {
+  const raw = href.replace(/[#?].*/, "");
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function resolveUpstreamTarget(srcDir, fromRelPath, href) {
-  const target = href.replace(/[#?].*/, "");
+  const target = decodeTarget(href);
   if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) return undefined;
   const upstreamFrom = fromRelPath.replace(/^skills\/poteto-swarm\//, "skills/swarm/");
   const joined = posix.join(posix.dirname(upstreamFrom), target).replace(/\/$/, "");
@@ -237,7 +431,7 @@ function resolveUpstreamTarget(srcDir, fromRelPath, href) {
 }
 
 function resolveDistTarget(files, fromRelPath, href) {
-  const target = href.replace(/[#?].*/, "");
+  const target = decodeTarget(href);
   if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) return undefined;
   const joined = posix.join(posix.dirname(fromRelPath), target).replace(/\/$/, "");
   return hasPath(files, joined) ? joined : undefined;
@@ -261,10 +455,11 @@ function classifySkill(skillDirRel, files, allSkillNames) {
     for (const term of TERMS) {
       if (term.re.test(text)) usesCursorNames.add(term.key);
     }
-    if (text.split("\n").some(namesBareSkill)) usesCursorNames.add(ROUTE_KEY);
+    if (text.split(/\r?\n/).some(namesBareSkill)) usesCursorNames.add(ROUTE_KEY);
   }
   const skillMd = files.get(`skills/${skillDirRel}/SKILL.md`).bytes.toString("utf8");
-  const wrap = usesCursorNames.size > 0 && /^# /m.test(skillMd);
+  const { body } = splitFrontmatter(skillMd);
+  const wrap = usesCursorNames.size > 0 && injectAdapterAfterH1(body, "") !== null;
   return { usesCursorNames, wrap };
 }
 
@@ -291,6 +486,9 @@ function render(srcDir) {
       if (innerRel === "SKILL.md") {
         const transformed = transformSkillFile(entry.bytes.toString("utf8"), origSkill === "swarm");
         files.set(outRel, { bytes: Buffer.from(transformed, "utf8"), executable: entry.executable });
+      } else if (outRel === "skills/poteto-mode/scripts/worktree-audit.sh") {
+        const transformed = patchWorktreeAuditScript(entry.bytes.toString("utf8"));
+        files.set(outRel, { bytes: Buffer.from(transformed, "utf8"), executable: entry.executable });
       } else if (outRel.endsWith(".md")) {
         const transformed = rewriteSwarmReferences(entry.bytes.toString("utf8"));
         files.set(outRel, { bytes: Buffer.from(transformed, "utf8"), executable: entry.executable });
@@ -310,7 +508,7 @@ function render(srcDir) {
         ? transformPotetoAgent(rawText)
         : name === "comment-sicko.md"
           ? transformCommentSicko(rawText)
-          : rewriteSwarmReferences(rawText);
+          : rawText;
     files.set(outRel, { bytes: Buffer.from(transformed, "utf8"), executable: entry.executable });
   }
 
@@ -324,14 +522,20 @@ function render(srcDir) {
     }
   }
 
+  const logoSrc = join(srcDir, "assets", "logo.png");
+  const hasLogo = existsSync(logoSrc);
+  if (hasLogo) {
+    files.set("assets/logo.png", readEntry(logoSrc));
+  }
+
   files.set(ADAPTER_DEST, readEntry(ADAPTER_SRC));
   files.set("README.md", {
-    bytes: Buffer.from(rewriteSwarmReferences(readFileSync(join(srcDir, "README.md"), "utf8")), "utf8"),
+    bytes: Buffer.from(patchReadme(readFileSync(join(srcDir, "README.md"), "utf8")), "utf8"),
     executable: false,
   });
   files.set("LICENSE", readEntry(join(srcDir, "LICENSE")));
   files.set("plugin.json", {
-    bytes: Buffer.from(buildManifest(join(srcDir, "plugin.json")), "utf8"),
+    bytes: Buffer.from(buildManifest(join(srcDir, "plugin.json"), hasLogo), "utf8"),
     executable: false,
   });
 
@@ -346,7 +550,12 @@ function render(srcDir) {
     const path = `skills/${skill}/SKILL.md`;
     const entry = files.get(path);
     const text = entry.bytes.toString("utf8");
-    entry.bytes = Buffer.from(text.replace(/^(# .*)\n+/m, `$1\n\n${adapterLine}\n\n`), "utf8");
+    const { frontmatter, body } = splitFrontmatter(text);
+    const updatedBody = injectAdapterAfterH1(body, adapterLine);
+    if (updatedBody === null) {
+      throw new Error(`Failed to inject adapter line after H1 in ${path}`);
+    }
+    entry.bytes = Buffer.from(frontmatter === null ? updatedBody : `---\n${frontmatter}\n---\n${updatedBody}`, "utf8");
   }
 
   for (const [path, entry] of files) {
@@ -365,7 +574,7 @@ function render(srcDir) {
   return { files, outSkillNames, classes };
 }
 
-function validate(files, outSkillNames, classes) {
+function validate(files, outSkillNames, classes, srcDir = null) {
   const errors = [];
   const warnings = [];
   const users = new Map();
@@ -400,10 +609,66 @@ function validate(files, outSkillNames, classes) {
     }
   }
 
+  for (const [path, entry] of files) {
+    if (!path.startsWith("agents/") || !path.endsWith(".md")) continue;
+    const name = path.slice("agents/".length);
+    if (name !== "poteto-agent.md" && name !== "comment-sicko.md") {
+      errors.push(`Unknown upstream agent file: ${path} — add an explicit Antigravity conversion rule`);
+    }
+    const text = entry.bytes.toString("utf8");
+    const { frontmatter, body } = splitFrontmatter(text);
+    const subagent = frontmatter ? extractFrontmatterField(frontmatter, "subagent") : undefined;
+    const mainAgent = frontmatter ? extractFrontmatterField(frontmatter, "mainAgent") : undefined;
+    const tools = parseAgentTools(frontmatter);
+
+    if (subagent !== "true" || mainAgent !== "false") {
+      errors.push(`${path} must declare subagent: true and mainAgent: false`);
+    }
+    if (!tools || tools.length === 0) {
+      errors.push(`${path} must declare a non-empty tools allowlist`);
+    } else {
+      for (const tool of tools) {
+        if (!ALLOWED_AGENT_TOOLS.has(tool)) {
+          errors.push(`${path} declares unsupported tool: ${tool}`);
+        }
+      }
+    }
+    if (/\.cursor\/plugins|\.cursor-plugin/.test(body)) {
+      errors.push(`${path} still contains Cursor plugin path references`);
+    }
+  }
+
   const adapterText = files.get(ADAPTER_DEST).bytes.toString("utf8");
+  const tableRows = adapterText
+    .split(/\r?\n/)
+    .filter((line) => /^\|.*\|$/.test(line.trim()))
+    .join("\n");
+
   for (const [key, using] of users) {
-    if (!adapterText.includes(key)) {
-      errors.push(`Antigravity adapter has no row for ${key}, used by ${using.join(", ")}`);
+    if (key === "Cursor-only features") {
+      for (const token of CURSOR_ONLY_ROW_TOKENS) {
+        if (!tableRows.includes(token)) {
+          errors.push(`Antigravity adapter table has no row for ${token}, used by ${using.join(", ")}`);
+        }
+      }
+      continue;
+    }
+    if (!tableRows.includes(key)) {
+      errors.push(`Antigravity adapter table has no row for ${key}, used by ${using.join(", ")}`);
+    }
+  }
+
+  if (srcDir) {
+    const upstreamGen = join(srcDir, "..", "scripts", "generate-pstack-harness-trees.mjs");
+    if (existsSync(upstreamGen)) {
+      const genText = readFileSync(upstreamGen, "utf8");
+      const localKeys = new Set(TERMS.map((t) => t.key));
+      for (const m of genText.matchAll(/\{\s*key:\s*(["'`])(.+?)\1\s*,/g)) {
+        const key = m[2].replace(/\\(["'])/g, "$1");
+        if (!localKeys.has(key)) {
+          warnings.push(`Upstream generator added TERMS key ${JSON.stringify(key)} not in scripts/build.mjs`);
+        }
+      }
     }
   }
 
@@ -416,8 +681,9 @@ function validate(files, outSkillNames, classes) {
 
   for (const [path, entry] of files) {
     if (!path.endsWith(".md")) continue;
-    for (const [, href] of entry.bytes.toString("utf8").matchAll(LINK_RE)) {
-      const target = href.replace(/[#?].*/, "");
+    const stripped = stripMarkdownFences(entry.bytes.toString("utf8"));
+    for (const [, href] of stripped.matchAll(LINK_RE)) {
+      const target = decodeTarget(href);
       if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       const joined = posix.join(posix.dirname(path), target).replace(/\/$/, "");
       if (!hasPath(files, joined)) {
@@ -429,22 +695,49 @@ function validate(files, outSkillNames, classes) {
   return { errors, warnings };
 }
 
-function runAgyValidate(outDir) {
+function checkUpstreamPin(srcDir) {
+  if (!existsSync(UPSTREAM_PIN)) return;
+  const gitDir = join(srcDir, "..", ".git");
+  if (!existsSync(gitDir)) return;
+  try {
+    const pinned = JSON.parse(readFileSync(UPSTREAM_PIN, "utf8")).commit;
+    const actual = execFileSync("git", ["-C", join(srcDir, ".."), "rev-parse", "HEAD"], { stdio: "pipe" })
+      .toString("utf8")
+      .trim();
+    if (pinned && actual && pinned !== actual) {
+      console.warn(`WARN upstream HEAD (${actual.slice(0, 7)}) differs from upstream.json (${pinned.slice(0, 7)})`);
+    }
+  } catch {
+    // Non-fatal in sandboxed or non-git environments
+  }
+}
+
+function runAgyValidate(outDir, { requireAgy = false } = {}) {
   try {
     execFileSync("agy", ["plugin", "validate", "--strict", outDir], { stdio: "pipe" });
+    return { skipped: false };
   } catch (err) {
-    if (err?.code === "ENOENT" || err?.code === "EPERM") return;
+    if (err?.code === "ENOENT" || err?.code === "EPERM") {
+      if (requireAgy) {
+        throw new Error(`agy plugin validate --strict could not run (${err.code})`);
+      }
+      console.warn(`WARN agy plugin validate skipped (${err.code}); run 'agy plugin validate --strict ${outDir}' manually`);
+      return { skipped: true };
+    }
     const output = `${err.stdout?.toString() ?? ""}${err.stderr?.toString() ?? ""}`.trim();
     throw new Error(`agy plugin validate --strict failed:\n${output}`);
   }
 }
 
-export { render, rewriteSwarmReferences, validate };
+export { assertSafeOutDir, parseAgentTools, render, rewriteSwarmReferences, validate };
 
 function main() {
-  const { src, out, check } = parseArgs(process.argv.slice(2));
+  const { src, out, check, requireAgy } = parseArgs(process.argv.slice(2));
+  assertSafeOutDir(out, src);
+  checkUpstreamPin(src);
+
   const { files, outSkillNames, classes } = render(src);
-  const { errors, warnings } = validate(files, outSkillNames, classes);
+  const { errors, warnings } = validate(files, outSkillNames, classes, src);
 
   for (const w of warnings) console.warn(`WARN ${w}`);
   for (const e of errors) console.error(`FAIL ${e}`);
@@ -462,22 +755,32 @@ function main() {
       console.error("dist/pstack is out of date. Run `node scripts/build.mjs`.");
       process.exit(1);
     }
-    runAgyValidate(out);
-    console.log(`OK: ${outSkillNames.length} skills verified and up to date.`);
+    const { skipped } = runAgyValidate(out, { requireAgy });
+    console.log(
+      `OK: ${outSkillNames.length} skills verified and up to date${skipped ? " (agy validate skipped)" : ""}.`
+    );
   } else {
-    rmSync(out, { recursive: true, force: true });
-    for (const [relPath, { bytes, executable }] of files) {
-      const dest = join(out, relPath);
-      mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, bytes);
-      chmodSync(dest, executable ? 0o755 : 0o644);
+    mkdirSync(dirname(out), { recursive: true });
+    const stagingDir = mkdtempSync(join(dirname(out), ".pstack-build-"));
+    try {
+      for (const [relPath, { bytes, executable }] of files) {
+        const dest = join(stagingDir, relPath);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, bytes);
+        chmodSync(dest, executable ? 0o755 : 0o644);
+      }
+      runAgyValidate(stagingDir, { requireAgy });
+      rmSync(out, { recursive: true, force: true });
+      renameSync(stagingDir, out);
+    } catch (err) {
+      rmSync(stagingDir, { recursive: true, force: true });
+      throw err;
     }
-    runAgyValidate(out);
     const wrapped = [...classes.values()].filter(({ wrap }) => wrap).length;
     console.log(`Built ${outSkillNames.length} skills (${wrapped} with adapter line) -> ${relative(ROOT, out)}`);
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolvePath(process.argv[1]))) {
   main();
 }

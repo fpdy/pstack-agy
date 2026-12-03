@@ -29,6 +29,16 @@ claude code leaves auto-update off for third-party marketplaces, so pstack stays
 
 claude code prefixes plugin commands and agents, so `/poteto-mode` is `/pstack:poteto-mode`. the [claude code adapter](https://github.com/cursor/plugins/blob/main/pstack/docs/harness/claude-code.md) maps every other cursor name. in claude code, `/pstack:setup-pstack` writes your model choices to `~/.claude/rules/pstack-models.md`, and a step that needs a cursor-only feature, such as bugbot or automations, is skipped with a one-line note.
 
+in antigravity:
+
+```bash
+agy plugin install ./dist/pstack
+# or symlink for local development:
+ln -s "$(pwd)/dist/pstack" ~/.gemini/config/plugins/pstack
+```
+
+the [antigravity adapter](./docs/harness/antigravity.md) maps cursor names in pstack skills to antigravity. note that `swarm` is renamed to `/poteto-swarm` to avoid confusion with antigravity's built-in `/swarm` command.
+
 claude code installs a generated copy of pstack, including this readme and the guide, from [`harness/pstack/`](https://github.com/cursor/plugins/tree/main/harness/pstack) at the repository root. after you change pstack, run `node scripts/generate-pstack-harness-trees.mjs` from the repository root and commit the result. ci fails while the generated copy is out of date.
 
 ## get started

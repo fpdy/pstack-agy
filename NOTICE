@@ -1,0 +1,9 @@
+pstack-agy packages and adapts the `pstack` plugin from `cursor/plugins`
+(https://github.com/cursor/plugins/tree/main/pstack) for Google Antigravity.
+
+Upstream source:
+- Repository: https://github.com/cursor/plugins
+- Subdirectory: pstack
+- Pinned commit: see `upstream.json`
+- Copyright (c) 2026 Lauren Tan
+- License: MIT (see `dist/pstack/LICENSE`)
