@@ -210,7 +210,7 @@ test("assertSafeOutDir and parseArgs reject dangerous or malformed arguments", (
   assert.throws(() => assertSafeOutDir(join(UPSTREAM, "skills"), UPSTREAM), /inside src directory/);
   assert.throws(() => assertSafeOutDir(join(ROOT, "scripts"), UPSTREAM), /protected repo dir/);
   assert.throws(() => assertSafeOutDir(join(ROOT, "adapter"), UPSTREAM), /protected repo dir/);
-  assert.throws(() => assertSafeOutDir(join(ROOT, "DESIGN.md"), UPSTREAM), /existing non-directory/);
+  assert.throws(() => assertSafeOutDir(join(ROOT, "README.md"), UPSTREAM), /existing non-directory/);
 
   const scratch = mkdtempSync(join(tmpdir(), "pstack-out-guard-"));
   try {
