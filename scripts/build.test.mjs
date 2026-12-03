@@ -1,21 +1,38 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { assertSafeOutDir, parseAgentTools, render, rewriteSwarmReferences, validate } from "./build.mjs";
+import { assertSafeOutDir, parseAgentTools, parseArgs, render, rewriteSwarmReferences, validate } from "./build.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(ROOT, "dist", "pstack");
 const UPSTREAM = join(ROOT, "upstream", "pstack");
 
-test("render and validate pass and match dist/pstack on disk", () => {
+function walkPaths(dir) {
+  return readdirSync(dir).flatMap((name) => {
+    if (name === ".DS_Store" || name === "node_modules") return [];
+    const p = join(dir, name);
+    return statSync(p).isDirectory() ? walkPaths(p) : [p];
+  });
+}
+
+test("render and validate pass and match dist/pstack on disk (bytes, mode, no extra files)", () => {
   const { files, outSkillNames, classes } = render(UPSTREAM);
   const { errors } = validate(files, outSkillNames, classes, UPSTREAM);
   assert.deepEqual(errors, []);
+
+  const diskRelPaths = new Set(walkPaths(DIST).map((p) => relative(DIST, p).split("\\").join("/")));
+  assert.deepEqual([...diskRelPaths].sort(), [...files.keys()].sort());
+
   for (const [relPath, entry] of files) {
-    const onDisk = readFileSync(join(DIST, relPath));
+    const absPath = join(DIST, relPath);
+    const onDisk = readFileSync(absPath);
     assert.ok(entry.bytes.equals(onDisk), `dist/pstack/${relPath} differs from rendered output`);
+    const diskExec = (statSync(absPath).mode & 0o111) !== 0;
+    assert.equal(diskExec, entry.executable, `executable bit mismatch for dist/pstack/${relPath}`);
   }
 });
 
@@ -80,7 +97,7 @@ test("agents are converted for Antigravity with explicit tools and workspace-fir
   ]);
 });
 
-test("validate rejects invalid agent tools or leftover Cursor plugin paths", () => {
+test("validate rejects invalid agent tools, invalid model, or leftover Cursor plugin paths", () => {
   const { files, outSkillNames, classes } = render(UPSTREAM);
   const badFiles = new Map(files);
   badFiles.set("agents/poteto-agent.md", {
@@ -90,9 +107,17 @@ test("validate rejects invalid agent tools or leftover Cursor plugin paths", () 
     ),
     executable: false,
   });
+  badFiles.set("agents/comment-sicko.md", {
+    bytes: Buffer.from(
+      `---\nname: comment-sicko\ndescription: x\nsubagent: true\nmainAgent: false\nmodel: claude-opus-5-5-xhigh-fast\ntools: [read_file]\n---\n\nBody\n`,
+      "utf8"
+    ),
+    executable: false,
+  });
   const { errors } = validate(badFiles, outSkillNames, classes);
   assert.ok(errors.some((e) => e.includes("unsupported tool: bogus_tool")));
   assert.ok(errors.some((e) => e.includes("Cursor plugin path references")));
+  assert.ok(errors.some((e) => e.includes("unsupported model: claude-opus-5-5-xhigh-fast")));
 });
 
 test("plugin.json uses Antigravity schema, bundles logo.png, and allowed fields", () => {
@@ -105,17 +130,61 @@ test("plugin.json uses Antigravity schema, bundles logo.png, and allowed fields"
   assert.ok(Array.isArray(manifest.suggestedPrompts) && manifest.suggestedPrompts.length <= 3);
 });
 
-test("worktree-audit.sh searches Antigravity brain directories", () => {
-  const script = readFileSync(join(DIST, "skills", "poteto-mode", "scripts", "worktree-audit.sh"), "utf8");
-  assert.match(script, /ANTIGRAVITY_APP_DATA_DIR/);
-  assert.match(script, /\.gemini\/antigravity-cli/);
-  assert.match(script, /transcript_dirs/);
+test("worktree-audit.sh finds hidden Antigravity brain transcripts in live execution", (t) => {
+  const scriptPath = join(DIST, "skills", "poteto-mode", "scripts", "worktree-audit.sh");
+  const script = readFileSync(scriptPath, "utf8");
+  assert.match(script, /rg -l --hidden --no-ignore/);
+
+  const sandbox = mkdtempSync(join(tmpdir(), "pstack-wt-test-"));
+  try {
+    const repo = join(sandbox, "repo");
+    const wt1 = join(sandbox, "wt-1");
+    const fakeHome = join(sandbox, "home");
+    const logsDir = join(fakeHome, ".gemini", "antigravity", "brain", "conv-1", ".system_generated", "logs");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(logsDir, { recursive: true });
+
+    try {
+      execFileSync("git", ["init", "-b", "main", repo], { stdio: "pipe" });
+    } catch (err) {
+      if (err?.code === "EPERM") {
+        t.skip("git spawn blocked by sandbox inside node --test");
+        return;
+      }
+      throw err;
+    }
+    execFileSync("git", ["-C", repo, "config", "user.email", "test@example.com"], { stdio: "pipe" });
+    execFileSync("git", ["-C", repo, "config", "user.name", "Test"], { stdio: "pipe" });
+    writeFileSync(join(repo, "README.md"), "init\n");
+    execFileSync("git", ["-C", repo, "add", "README.md"], { stdio: "pipe" });
+    execFileSync("git", ["-C", repo, "commit", "-m", "init"], { stdio: "pipe" });
+    execFileSync("git", ["-C", repo, "worktree", "add", "-b", "feat-1", wt1, "main"], { stdio: "pipe" });
+
+    writeFileSync(join(logsDir, "transcript.jsonl"), JSON.stringify({ path: `${realpathSync(wt1)}/README.md` }) + "\n");
+
+    const out = execFileSync("bash", [scriptPath, "-b", "main", repo], {
+      env: {
+        ...process.env,
+        HOME: fakeHome,
+        ANTIGRAVITY_APP_DATA_DIR: join(fakeHome, ".gemini", "antigravity"),
+      },
+      encoding: "utf8",
+    });
+    assert.match(out, /verify-recent-chat/);
+    assert.doesNotMatch(out, /\bsafe\b/);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });
 
-test("rewriteSwarmReferences handles edge cases without clobbering URLs or swarm workers", () => {
+test("rewriteSwarmReferences handles edge cases without clobbering URLs, extensions, or swarm workers", () => {
   assert.equal(
     rewriteSwarmReferences("See [swarm](../swarm.) and `/swarm` and **swarm** and `swarm workers`."),
     "See [swarm](../poteto-swarm.) and `/poteto-swarm` and **poteto-swarm** and `swarm workers`."
+  );
+  assert.equal(
+    rewriteSwarmReferences("Keep ../swarm.md and skills/swarm.ts untouched."),
+    "Keep ../swarm.md and skills/swarm.ts untouched."
   );
   assert.equal(
     rewriteSwarmReferences("https://github.com/cursor/plugins/blob/main/pstack/skills/swarm/SKILL.md"),
@@ -131,12 +200,26 @@ test("rewriteSwarmReferences handles edge cases without clobbering URLs or swarm
   assert.match(setupPstack, /^swarm workers:/m);
 });
 
-test("assertSafeOutDir rejects dangerous output paths", () => {
+test("assertSafeOutDir and parseArgs reject dangerous or malformed arguments", () => {
   assert.throws(() => assertSafeOutDir(ROOT, UPSTREAM), /Refusing unsafe --out/);
   assert.throws(() => assertSafeOutDir("/", UPSTREAM), /Refusing unsafe --out/);
   if (process.env.HOME) {
     assert.throws(() => assertSafeOutDir(process.env.HOME, UPSTREAM), /Refusing unsafe --out/);
   }
   assert.throws(() => assertSafeOutDir(UPSTREAM, UPSTREAM), /Refusing unsafe --out/);
+  assert.throws(() => assertSafeOutDir(join(UPSTREAM, "skills"), UPSTREAM), /inside src directory/);
+  assert.throws(() => assertSafeOutDir(join(ROOT, "scripts"), UPSTREAM), /protected repo dir/);
+  assert.throws(() => assertSafeOutDir(join(ROOT, "adapter"), UPSTREAM), /protected repo dir/);
+
+  const nonPluginDir = mkdtempSync(join(tmpdir(), "pstack-nonplugin-"));
+  try {
+    writeFileSync(join(nonPluginDir, "keep.txt"), "important\n");
+    assert.throws(() => assertSafeOutDir(nonPluginDir, UPSTREAM), /without plugin\.json/);
+  } finally {
+    rmSync(nonPluginDir, { recursive: true, force: true });
+  }
+
   assert.doesNotThrow(() => assertSafeOutDir(DIST, UPSTREAM));
+  assert.throws(() => parseArgs(["--src"]), /--src requires a directory argument/);
+  assert.throws(() => parseArgs(["--out"]), /--out requires a directory argument/);
 });

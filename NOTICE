@@ -5,5 +5,6 @@ Upstream source:
 - Repository: https://github.com/cursor/plugins
 - Subdirectory: pstack
 - Pinned commit: see `upstream.json`
+- Build script: `scripts/build.mjs` is adapted from `scripts/generate-pstack-harness-trees.mjs` in `cursor/plugins`
 - Copyright (c) 2026 Lauren Tan
 - License: MIT (see `dist/pstack/LICENSE`)

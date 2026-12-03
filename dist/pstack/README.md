@@ -32,9 +32,9 @@ claude code prefixes plugin commands and agents, so `/poteto-mode` is `/pstack:p
 in antigravity:
 
 ```bash
-agy plugin install ./dist/pstack
+agy plugin install <path-to-pstack-plugin>
 # or symlink for local development:
-ln -s "$(pwd)/dist/pstack" ~/.gemini/config/plugins/pstack
+ln -s <path-to-pstack-plugin> ~/.gemini/config/plugins/pstack
 ```
 
 the [antigravity adapter](./docs/harness/antigravity.md) maps cursor names in pstack skills to antigravity. note that `swarm` is renamed to `/poteto-swarm` to avoid confusion with antigravity's built-in `/swarm` command.
