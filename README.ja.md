@@ -4,7 +4,7 @@
 
 `pstack-agy` は、[`cursor/plugins` の `pstack`](https://github.com/cursor/plugins/tree/main/pstack) を Google Antigravity 向けネイティブプラグインとしてパッケージ化・変換するリポジトリです。固定している upstream のコミットは [`upstream.json`](./upstream.json) に記録しています。
 
-[`dist/pstack/`](./dist/pstack/) に生成されるプラグインには、**59 個のスキル**、**2 個のサブエージェント**（`poteto-agent`、`comment-sicko`）、およびオンデマンド参照用のハーネスアダプタ（[`dist/pstack/docs/harness/antigravity.md`](./dist/pstack/docs/harness/antigravity.md)）が含まれます。
+[`dist/pstack/`](./dist/pstack/) に生成されるプラグインには、**60 個のスキル**、**2 個のサブエージェント**（`poteto-agent`、`comment-sicko`）、およびオンデマンド参照用のハーネスアダプタ（[`dist/pstack/docs/harness/antigravity.md`](./dist/pstack/docs/harness/antigravity.md)）が含まれます。
 
 ## インストール
 
@@ -35,7 +35,7 @@ ln -s "$(pwd)/dist/pstack" ~/.gemini/config/plugins/pstack
 ## Antigravity 向けの主な調整点と Cursor 版との差異
 
 - **スキル名のリネーム（`swarm` → `poteto-swarm`）**: Antigravity 標準の `/swarm` コマンドおよび `swarm` ツールとの混同・衝突を避けるため、upstream の `skills/swarm/` を `skills/poteto-swarm/`（`/poteto-swarm`）へリネームしています。
-- **フラットな `skills/` 構成と `disable-model-invocation`**: 59 スキルをフラットな `skills/` に配置し、upstream の `disable-model-invocation` 設定をそのまま保持しています。Cursor 固有の frontmatter（`icon`、`color`、`paths`）を除去し、Cursor 用語を含む 22 スキルの H1 見出し直下にアダプタ参照行を 1 行注入しています。
+- **フラットな `skills/` 構成と `disable-model-invocation`**: 60 スキルをフラットな `skills/` に配置し、upstream の `disable-model-invocation` 設定をそのまま保持しています。Cursor 固有の frontmatter（`icon`、`color`、`paths`）を除去し、Cursor 用語を含む 23 スキルの H1 見出し直下にアダプタ参照行を 1 行注入しています。
 - **サブエージェント（`agents/*.md`）の変換**: `poteto-agent.md` と `comment-sicko.md` は `model: inherit`、ワークスペース優先のスキル探索（`.agents/plugins/pstack/` → `~/.gemini/config/plugins/pstack/`）、およびドキュメント記載の組み込みツール許可リストで検証した明示的な `tools` を出力しています。
 - **プラットフォーム制約・Cursor 専用機能との差異**:
   - `invoke_subagent` で指定できるモデルは 4 段階のティア（`inherit`、`pro`、`flash`、`flash_lite`）のみのため、`arena` の Phase C（異種ベンダーモデルによる cross-judge）はスキップし、統合レポートにその旨を記載します。

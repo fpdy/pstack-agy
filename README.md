@@ -4,7 +4,7 @@ English | [日本語](./README.ja.md)
 
 `pstack-agy` packages and adapts [`cursor/plugins`'s `pstack`](https://github.com/cursor/plugins/tree/main/pstack) as a native Google Antigravity plugin. The pinned upstream commit is recorded in [`upstream.json`](./upstream.json).
 
-The generated plugin in [`dist/pstack/`](./dist/pstack/) includes **59 skills**, **2 subagents** (`poteto-agent`, `comment-sicko`), and an on-demand harness adapter ([`dist/pstack/docs/harness/antigravity.md`](./dist/pstack/docs/harness/antigravity.md)).
+The generated plugin in [`dist/pstack/`](./dist/pstack/) includes **60 skills**, **2 subagents** (`poteto-agent`, `comment-sicko`), and an on-demand harness adapter ([`dist/pstack/docs/harness/antigravity.md`](./dist/pstack/docs/harness/antigravity.md)).
 
 ## Quick Install
 
@@ -35,7 +35,7 @@ See the bundled [pstack guide](./dist/pstack/docs/guide/README.md) for a walkthr
 ## Key Adaptations & Differences from Cursor
 
 - **Skill rename (`swarm` → `poteto-swarm`)**: Upstream `skills/swarm/` is renamed to `skills/poteto-swarm/` (`/poteto-swarm`) to avoid confusion and collision with Antigravity's built-in `/swarm` command and `swarm` tool.
-- **Flat `skills/` layout & `disable-model-invocation`**: All 59 skills stay in a flat `skills/` directory with upstream `disable-model-invocation` settings preserved verbatim. Cursor-only frontmatter keys (`icon`, `color`, `paths`) are stripped, and a 1-line adapter reference is injected after the H1 heading in the 22 skills that reference Cursor-specific names.
+- **Flat `skills/` layout & `disable-model-invocation`**: All 60 skills stay in a flat `skills/` directory with upstream `disable-model-invocation` settings preserved verbatim. Cursor-only frontmatter keys (`icon`, `color`, `paths`) are stripped, and a 1-line adapter reference is injected after the H1 heading in the 23 skills that reference Cursor-specific names.
 - **Adapted subagents (`agents/*.md`)**: `poteto-agent.md` and `comment-sicko.md` use `model: inherit`, workspace-first skill lookup (`.agents/plugins/pstack/` before `~/.gemini/config/plugins/pstack/`), and explicit `tools` lists validated against Antigravity's documented built-in tool allowlist.
 - **Platform differences & omitted Cursor-only features**:
   - `invoke_subagent` only accepts four model tiers (`inherit`, `pro`, `flash`, `flash_lite`), so cross-vendor judging in `arena` (Phase C) is skipped and noted in the synthesis report.
