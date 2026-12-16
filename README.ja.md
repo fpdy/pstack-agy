@@ -8,21 +8,25 @@
 
 ## インストール
 
-本リポジトリをクローンした上で、以下のいずれかの方法で [`dist/pstack/`](./dist/pstack/) を Antigravity に導入します。
-
-### `agy` CLI でインストール（コピー配置）
+本リポジトリをクローンした上で、`agy` CLI から [`dist/pstack/`](./dist/pstack/) を Antigravity に導入します。
 
 ```bash
 agy plugin install ./dist/pstack
 ```
 
-### ローカル開発用シンボリックリンク
+導入後は `agy plugin list` または Antigravity 内の `customization://pstack` から有効化・確認できます。
+
+### 更新（再インストール）
+
+`agy plugin install` はプラグインを `~/.gemini/config/plugins/pstack` にコピー配置します。リポジトリの更新を取り込んだ後は、一度アンインストールしてから再インストールして反映してください。
 
 ```bash
-ln -s "$(pwd)/dist/pstack" ~/.gemini/config/plugins/pstack
+git pull
+agy plugin uninstall pstack
+agy plugin install ./dist/pstack
 ```
 
-導入後は `agy plugin list` または Antigravity 内の `customization://pstack` から有効化・確認できます。
+> **注意:** `~/.gemini/config/plugins/pstack` を `./dist/pstack` へのシンボリックリンクにしないでください。スキル候補の検出までは通りますが、`read_file` の保護境界ルールにより `~/.gemini/config/plugins/` 外へのシンボリックリンク経由の読み込みが拒否され、`SKILL.md` を読めなくなります。
 
 ## 使い方（クイックスタート）
 
