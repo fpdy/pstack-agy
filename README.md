@@ -8,21 +8,25 @@ The generated plugin in [`dist/pstack/`](./dist/pstack/) includes **60 skills**,
 
 ## Quick Install
 
-Clone this repository, then install [`dist/pstack/`](./dist/pstack/) into Antigravity using either method:
-
-### Install via `agy` CLI (copy)
+Clone this repository, then install [`dist/pstack/`](./dist/pstack/) into Antigravity via the `agy` CLI:
 
 ```bash
 agy plugin install ./dist/pstack
 ```
 
-### Symlink for local development
+Verify installation with `agy plugin list` or open `customization://pstack` in Antigravity.
+
+### Updating
+
+`agy plugin install` copies the plugin into `~/.gemini/config/plugins/pstack`. After pulling updates to this repository, reinstall the plugin to apply them:
 
 ```bash
-ln -s "$(pwd)/dist/pstack" ~/.gemini/config/plugins/pstack
+git pull
+agy plugin uninstall pstack
+agy plugin install ./dist/pstack
 ```
 
-Verify installation with `agy plugin list` or open `customization://pstack` in Antigravity.
+> **Note:** Do not symlink `~/.gemini/config/plugins/pstack` to `./dist/pstack`. Antigravity discovers symlinked skills, but `read_file` rejects reads across symlink boundaries outside `~/.gemini/config/plugins/`.
 
 ## Getting Started
 
